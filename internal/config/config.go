@@ -31,14 +31,17 @@ type Config struct {
 	KeaCAFile      string
 	KeaClientCert  string
 	KeaClientKey   string
-	ServerName     string
-	Listen         string
-	MetricsOff     bool
-	MetricsUser    string
-	MetricsPass    string
-	DataDir        string
-	ARPMonitorURL  string
-	APDashboardURL string
+	// ReservationTarget is where reservations are read and changed: "memory",
+	// the running configuration, or "database", the hosts-database of Kea.
+	ReservationTarget string
+	ServerName        string
+	Listen            string
+	MetricsOff        bool
+	MetricsUser       string
+	MetricsPass       string
+	DataDir           string
+	ARPMonitorURL     string
+	APDashboardURL    string
 	// APDashboardToken lets the manager disconnect WiFi clients.
 	APDashboardToken string
 	BasePath         string
@@ -120,6 +123,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if c.Kea6URL = getenv("KEA6_URL"); c.Kea6URL != "" && !isHTTPURL(c.Kea6URL) {
 		return nil, fmt.Errorf("KEA6_URL %q is not an http(s) URL", c.Kea6URL)
+	}
+	if c.ReservationTarget, err = reservationTarget(getenv("KEA_RESERVATION_TARGET")); err != nil {
+		return nil, err
 	}
 	if c.Peers, err = parsePeers("KEA_PEERS", getenv("KEA_PEERS"), c.ServerName); err != nil {
 		return nil, err
@@ -238,6 +244,19 @@ func loadOIDC(getenv func(string) string) (*OIDC, error) {
 		return nil, errors.New("OIDC_ADMIN_GROUP and OIDC_VIEWER_GROUP must differ")
 	}
 	return o, nil
+}
+
+// reservationTarget reads where reservations are kept. The configuration is the
+// default because that is where a plain Kea holds them.
+func reservationTarget(text string) (string, error) {
+	switch target := strings.ToLower(strings.TrimSpace(text)); target {
+	case "", "memory":
+		return "memory", nil
+	case "database":
+		return "database", nil
+	default:
+		return "", fmt.Errorf("KEA_RESERVATION_TARGET %q must be memory or database", text)
+	}
 }
 
 func boolSetting(getenv func(string) string, name string, fallback bool) (bool, error) {

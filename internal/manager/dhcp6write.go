@@ -225,7 +225,7 @@ func (m *Manager) precheck6(ctx context.Context, in *Reservation6Input, editing 
 }
 
 func verifyHost6(ctx context.Context, k *kea.Client, in *Reservation6Input) error {
-	h, err := k.Reservation(ctx, in.SubnetID, in.IdentifierType, in.Identifier)
+	h, err := k.ReservationSource(ctx, in.SubnetID, in.IdentifierType, in.Identifier, verifyTarget(k))
 	if err != nil {
 		return err
 	}
@@ -253,9 +253,11 @@ func (m *Manager) CreateReservation6(ctx context.Context, user string, in Reserv
 	if err := m.precheck6(ctx, &in, false); err != nil {
 		return nil, err
 	}
-	return m.runOn(ctx, m.servers6(), change{
+	return m.runOn(ctx, m.reservationServers6(), change{
 		user:         user,
 		action:       "reservation6-add",
+		inDatabase:   m.dbTarget(),
+		opTarget:     m.ReservationTarget(),
 		target:       target6(&in),
 		backupReason: "reservation-add",
 		precheck:     m.sameSubnet(in.SubnetID, false),
@@ -278,16 +280,18 @@ func (m *Manager) UpdateReservation6(ctx context.Context, user string, in Reserv
 	if err := m.precheck6(ctx, &in, true); err != nil {
 		return nil, err
 	}
-	existing, err := m.kea6.Reservation(ctx, in.SubnetID, in.IdentifierType, in.Identifier)
+	existing, err := m.writableHost(ctx, m.kea6, in.SubnetID, in.IdentifierType, in.Identifier)
 	if err != nil {
 		return nil, err
 	}
 	if existing == nil {
 		return nil, ErrNotFound
 	}
-	return m.runOn(ctx, m.servers6(), change{
+	return m.runOn(ctx, m.reservationServers6(), change{
 		user:         user,
 		action:       "reservation6-update",
+		inDatabase:   m.dbTarget(),
+		opTarget:     m.ReservationTarget(),
 		target:       target6(&in),
 		backupReason: "reservation-update",
 		precheck:     m.sameSubnet(in.SubnetID, false),
@@ -314,16 +318,18 @@ func (m *Manager) DeleteReservation6(ctx context.Context, user string, subnetID 
 	if err != nil {
 		return nil, &ValidationError{Problems: []string{err.Error()}}
 	}
-	existing, err := m.kea6.Reservation(ctx, subnetID, identifierType, id)
+	existing, err := m.writableHost(ctx, m.kea6, subnetID, identifierType, id)
 	if err != nil {
 		return nil, err
 	}
 	if existing == nil {
 		return nil, ErrNotFound
 	}
-	return m.runOn(ctx, m.servers6(), change{
+	return m.runOn(ctx, m.reservationServers6(), change{
 		user:         user,
 		action:       "reservation6-del",
+		inDatabase:   m.dbTarget(),
+		opTarget:     m.ReservationTarget(),
 		target:       withNote(target(subnetID, identifierType, id), hostNote(existing.Hostname(), strings.Join(append(existing.IPs(), existing.Prefixes()...), ", "))),
 		backupReason: "reservation-del",
 		precheck:     m.sameSubnet(subnetID, false),
@@ -331,7 +337,7 @@ func (m *Manager) DeleteReservation6(ctx context.Context, user string, subnetID 
 			return k.DeleteReservation(ctx, subnetID, identifierType, id)
 		},
 		verify: func(ctx context.Context, k *kea.Client) error {
-			h, err := k.Reservation(ctx, subnetID, identifierType, id)
+			h, err := k.ReservationSource(ctx, subnetID, identifierType, id, verifyTarget(k))
 			if err != nil {
 				return err
 			}

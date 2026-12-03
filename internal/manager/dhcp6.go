@@ -107,6 +107,8 @@ type Reservation6View struct {
 	Device *ReservationRef `json:"device,omitempty"`
 	// Leased lists the addresses the client holds right now.
 	Leased []string `json:"leased"`
+	// Source says where the reservation comes from, see ReservationView.Source.
+	Source string `json:"source,omitempty"`
 }
 
 // Reservation6List is the answer of Reservations6.
@@ -392,11 +394,11 @@ func (m *Manager) reservations6(ctx context.Context, leases *Lease6List, leasesE
 	if err != nil {
 		return nil, err
 	}
-	hosts, err := m.hosts6(ctx, subnets)
+	hosts, warnings, err := m.hosts6WithSource(ctx, subnets)
 	if err != nil {
 		return nil, err
 	}
-	list := &Reservation6List{Reservations: make([]Reservation6View, 0, len(hosts)), Warnings: []Warning{}}
+	list := &Reservation6List{Reservations: make([]Reservation6View, 0, len(hosts)), Warnings: append([]Warning{}, warnings...)}
 	// the lease views know the MAC of more clients than Kea does
 	leased := map[string][]string{}
 	macByDUID := map[string]string{}
@@ -419,7 +421,8 @@ func (m *Manager) reservations6(ctx context.Context, leases *Lease6List, leasesE
 	if warning != nil {
 		list.Warnings = append(list.Warnings, *warning)
 	}
-	for _, h := range hosts {
+	for _, hs := range hosts {
+		h := hs.host
 		idType, id := h.Identifier()
 		v := Reservation6View{
 			SubnetID:       h.SubnetID(),
@@ -431,6 +434,7 @@ func (m *Manager) reservations6(ctx context.Context, leases *Lease6List, leasesE
 			Hostname:       h.Hostname(),
 			Comment:        h.Comment(),
 			Leased:         leased[strings.ToLower(idType+" "+id)],
+			Source:         hs.source,
 		}
 		if v.Leased == nil {
 			v.Leased = []string{}
