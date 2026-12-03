@@ -14,6 +14,7 @@ Kea Roost reads its settings from environment variables, usually `.env`.
 | `KEA_CLIENT_CERT`, `KEA_CLIENT_KEY` | Client certificate (for `cert-required`) | empty |
 | `KEA_SERVER_NAME` | Display name of the server | `kea` |
 | `KEA_PEERS` | Further servers as `name=url,name=url`, see [Several Kea servers](several-servers.md) | empty |
+| `KEA_RESERVATION_TARGET` | `database` reads and changes reservations in the host backend of Kea and never writes the configuration file, see [Reservations in the host database](kea-configuration.md#reservations-in-the-host-database) | `memory` |
 | `KEA6_URL` | Control socket of `kea-dhcp6`, see [IPv6](ipv6.md) | empty |
 | `KEA6_PEERS` | Further `kea-dhcp6` servers, like `KEA_PEERS` | empty |
 | `DNS_HOSTS_DIR`, `DNS_HOSTS_DOMAIN` | Hosts file of all reservations, see [DNS names](dns-names.md) | off |

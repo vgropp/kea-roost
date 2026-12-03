@@ -51,6 +51,45 @@ and comments are lost. Editing a subnet keeps the reservations inside it. Writes
 refused while a binary option has no value, such as `vendor-encapsulated-options` given
 as hex, because `config-write` would erase it.
 
+## Reservations in the host database
+
+Where the configuration file belongs to another system, such as a configuration
+management that owns it, Kea can keep the reservations in a host backend instead, and
+Kea Roost works in that backend. With `KEA_RESERVATION_TARGET=database` in `.env`, every
+reservation is read and changed there and the configuration file is never written. The
+hook `libdhcp_host_cmds.so` is needed as always, and the `Dhcp4` section needs a
+`hosts-database` that the Kea user may write to:
+
+```json
+"hooks-libraries": [
+  { "library": "libdhcp_host_cmds.so" }
+],
+"hosts-database": {
+  "type": "postgresql",
+  "name": "kea",
+  "user": "kea",
+  "password": "change-me",
+  "host": "127.0.0.1"
+}
+```
+
+The tables come from the schema of Kea: `kea-dhcp4-admin --dhcp4 --create-database`
+creates them for this configuration, and `--test-database` shows that Kea reaches them.
+Without a host backend every change of a reservation says so and nothing is changed at
+all.
+
+Kea holds reservations in both places when both are filled and lets the entry of the
+configuration win, without ever comparing the two sources. Kea Roost lists both and
+marks each one `config` or `database`. Those of the configuration are shown as they
+are: they have no edit and no delete, because changing them would mean writing the file.
+A reservation that collides with one of them is offered with a warning first, because
+Kea would quietly ignore the new one.
+
+An HA pair usually shares one host backend, so a reservation is written once, on the
+primary, and every server reads it from there. The subnet, class and global option
+editors are not part of this: they still change the running configuration and save it
+with `config-write`.
+
 ## Global options
 
 Options for every client, such as `domain-name-servers`, are edited above the subnets
@@ -213,4 +252,6 @@ For [IPv6](ipv6.md), `kea-dhcp6` needs the same: a control socket with the same 
 a port of its own, such as 8052, `libdhcp_lease_cmds.so`, `libdhcp_host_cmds.so`,
 `libdhcp_subnet_cmds.so` for editing subnets, and write access to `kea-dhcp6.conf`. A
 subnet for clients on a local link also needs `"interface"`, or Kea cannot tell which
-subnet a request belongs to.
+subnet a request belongs to. With `KEA_RESERVATION_TARGET=database` the IPv6
+reservations go to the `hosts-database` of `kea-dhcp6` as well, and its configuration
+file is not written either.
