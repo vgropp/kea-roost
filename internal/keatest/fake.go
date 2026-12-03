@@ -3,6 +3,12 @@
 // in a list, reservation-get reporting a missing host with result 0,
 // reservation-del reporting it with result 1, and reservation writes defaulting
 // to the (absent) hosts database unless operation-target is "memory".
+//
+// With HostsDatabase the fake also has a hosts-database: writes and reads that
+// name operation-target "database" then work on DBHosts, those that name
+// "memory" on the configuration, and a read without a target answers with both.
+// Without it, every command that names "database" fails as that of a Kea
+// without a host backend.
 package keatest
 
 import (
@@ -32,10 +38,15 @@ type Server struct {
 	Leases                  []map[string]any
 	Hosts                   []map[string]any
 	Persisted               []map[string]any // state of Hosts at the last config-write
-	Calls                   []string
-	Fail                    map[string]Failure
-	Unknown                 map[string]bool // commands answered with result 2
-	User, Pass              string
+	// HostsDatabase turns the fake into a Kea with a hosts-database, which holds
+	// DBHosts. Writes and reads for operation-target "database" work on it.
+	HostsDatabase bool
+	// DBHosts are the reservations of the hosts-database.
+	DBHosts    []map[string]any
+	Calls      []string
+	Fail       map[string]Failure
+	Unknown    map[string]bool // commands answered with result 2
+	User, Pass string
 	// DHCP6 makes the fake a kea-dhcp6: config-get answers with Dhcp6 and the
 	// leases come from Leases6.
 	DHCP6   bool
@@ -383,8 +394,13 @@ func (s *Server) handle(command string, args map[string]any) (int, string, any) 
 			"scopes": []any{"server1"}, "unsent-update-count": 7,
 		}
 	case "reservation-get-all":
+		target, _ := args["operation-target"].(string)
+		store, problem := s.hostsFor(target)
+		if problem != "" {
+			return 1, problem, nil
+		}
 		hosts := []map[string]any{}
-		for _, h := range s.Hosts {
+		for _, h := range store {
 			if fmt.Sprint(h["subnet-id"]) == fmt.Sprint(args["subnet-id"]) {
 				hosts = append(hosts, h)
 			}
@@ -394,43 +410,54 @@ func (s *Server) handle(command string, args map[string]any) (int, string, any) 
 		}
 		return 0, fmt.Sprintf("%d IPv4 host(s) found.", len(hosts)), map[string]any{"hosts": hosts}
 	case "reservation-get":
-		if i := s.find(args["subnet-id"], args["identifier-type"], args["identifier"]); i >= 0 {
-			return 0, "Host found.", s.Hosts[i]
+		target, _ := args["operation-target"].(string)
+		store, problem := s.hostsFor(target)
+		if problem != "" {
+			return 1, problem, nil
+		}
+		if i := findHost(store, args["subnet-id"], args["identifier-type"], args["identifier"]); i >= 0 {
+			return 0, "Host found.", store[i]
 		}
 		return 0, "Host not found.", nil
 	case "reservation-add":
-		if args["operation-target"] != "memory" {
-			return 1, "Unable to add a host because there is no hosts-database configured.", nil
+		target, _ := args["operation-target"].(string)
+		store, problem := s.hostStore("add", target)
+		if problem != "" {
+			return 1, problem, nil
 		}
 		h := args["reservation"].(map[string]any)
-		for _, other := range s.Hosts {
+		for _, other := range *store {
 			if fmt.Sprint(other["subnet-id"]) == fmt.Sprint(h["subnet-id"]) && h["ip-address"] != nil && other["ip-address"] == h["ip-address"] {
 				return 1, "Host already exists with this address.", nil
 			}
 		}
-		s.Hosts = append(s.Hosts, h)
+		*store = append(*store, h)
 		return 0, "Host added.", nil
 	case "reservation-update":
-		if args["operation-target"] != "memory" {
-			return 1, "Unable to update a host because there is no hosts-database configured.", nil
+		target, _ := args["operation-target"].(string)
+		store, problem := s.hostStore("update", target)
+		if problem != "" {
+			return 1, problem, nil
 		}
 		h := args["reservation"].(map[string]any)
 		idType, id := identifier(h)
-		i := s.find(h["subnet-id"], idType, id)
+		i := findHost(*store, h["subnet-id"], idType, id)
 		if i < 0 {
 			return 1, "Host not updated (not found).", nil
 		}
-		s.Hosts[i] = h
+		(*store)[i] = h
 		return 0, "Host updated.", nil
 	case "reservation-del":
-		if args["operation-target"] != "memory" {
-			return 1, "Unable to delete a host because there is no hosts-database configured.", nil
+		target, _ := args["operation-target"].(string)
+		store, problem := s.hostStore("delete", target)
+		if problem != "" {
+			return 1, problem, nil
 		}
-		i := s.find(args["subnet-id"], args["identifier-type"], args["identifier"])
+		i := findHost(*store, args["subnet-id"], args["identifier-type"], args["identifier"])
 		if i < 0 {
 			return 1, "Host not deleted (not found).", nil
 		}
-		s.Hosts = slices.Delete(s.Hosts, i, i+1)
+		*store = slices.Delete(*store, i, i+1)
 		return 0, "Host deleted.", nil
 	}
 	return 2, fmt.Sprintf("'%s' command not supported.", command), nil
@@ -448,11 +475,49 @@ func (s *Server) setHAState(state string) {
 	servers["local"].(map[string]any)["state"] = state
 }
 
-func (s *Server) find(subnet, idType, id any) int {
+// findHost is the index of the host with this identifier in one store, or -1.
+// Kea enforces uniqueness only within a source, never across them.
+func findHost(store []map[string]any, subnet, idType, id any) int {
 	key, _ := idType.(string)
-	return slices.IndexFunc(s.Hosts, func(h map[string]any) bool {
+	return slices.IndexFunc(store, func(h map[string]any) bool {
 		return fmt.Sprint(h["subnet-id"]) == fmt.Sprint(subnet) && strings.EqualFold(fmt.Sprint(h[key]), fmt.Sprint(id))
 	})
+}
+
+// hostsFor returns the reservations a read with this operation-target sees. As
+// Kea does, a read without one answers with both sources.
+func (s *Server) hostsFor(target string) ([]map[string]any, string) {
+	switch target {
+	case "memory":
+		return s.Hosts, ""
+	case "database":
+		if !s.HostsDatabase {
+			return nil, noHostsBackend("get")
+		}
+		return s.DBHosts, ""
+	}
+	return append(append([]map[string]any{}, s.Hosts...), s.DBHosts...), ""
+}
+
+// hostStore is the list a write with this operation-target changes, or the
+// answer of a Kea that cannot write there.
+func (s *Server) hostStore(verb, target string) (*[]map[string]any, string) {
+	switch target {
+	case "memory":
+		return &s.Hosts, ""
+	case "database":
+		if !s.HostsDatabase {
+			return nil, noHostsBackend(verb)
+		}
+		return &s.DBHosts, ""
+	}
+	return nil, noHostsBackend(verb)
+}
+
+// noHostsBackend is what a Kea without hosts-database answers when it was asked
+// for that backend.
+func noHostsBackend(verb string) string {
+	return "Unable to " + verb + " a host because there is no hosts-database configured."
 }
 
 func identifier(h map[string]any) (string, any) {
