@@ -337,6 +337,9 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "entry not found"})
 	case errors.Is(err, manager.ErrARPMonitorDisabled), errors.Is(err, manager.ErrDisconnectDisabled), errors.Is(err, manager.ErrNotConnected):
 		writeJSON(w, http.StatusNotFound, errorBody{Error: err.Error()})
+	case errors.Is(err, manager.ErrConfigSourced):
+		// the entry works in Kea, it is only not ours to change here
+		writeJSON(w, http.StatusConflict, errorBody{Error: err.Error()})
 	default:
 		if _, ok := errors.AsType[*kea.CommandError](err); !ok {
 			slog.Warn("kea request", "error", err)
@@ -355,14 +358,15 @@ func writeResult(w http.ResponseWriter, res *manager.Result) {
 
 func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"serverName": s.mgr.ServerName(),
-		"writable":   currentRole(r) == auth_.RoleAdmin,
-		"role":       currentRole(r),
-		"devices":    s.mgr.DevicesEnabled(),
-		"disconnect": s.mgr.DisconnectEnabled() && mayDisconnect(r),
-		"dhcp6":      s.mgr.HasDHCP6(),
-		"version":    s.mgr.Version(),
-		"user":       user(r),
+		"serverName":        s.mgr.ServerName(),
+		"writable":          currentRole(r) == auth_.RoleAdmin,
+		"role":              currentRole(r),
+		"devices":           s.mgr.DevicesEnabled(),
+		"disconnect":        s.mgr.DisconnectEnabled() && mayDisconnect(r),
+		"dhcp6":             s.mgr.HasDHCP6(),
+		"reservationTarget": s.mgr.ReservationTarget(),
+		"version":           s.mgr.Version(),
+		"user":              user(r),
 	})
 }
 
