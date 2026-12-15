@@ -160,7 +160,7 @@ func TestOIDC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.OIDC == nil || c.OIDC.Issuer != "https://auth.example" || c.OIDC.LinkByName || c.OIDC.Label != "single sign-on" || !c.PasswordLogin {
+	if c.OIDC == nil || c.OIDC.Issuer != "https://auth.example/" || c.OIDC.LinkByName || c.OIDC.Label != "single sign-on" || !c.PasswordLogin {
 		t.Fatalf("got %+v %+v", c, c.OIDC)
 	}
 	c, err = Load(env(oidcEnv(map[string]string{"PASSWORD_LOGIN": "false", "OIDC_LINK_BY_NAME": "true", "OIDC_REDIRECT_URL": "https://example/roost/api/login/oidc/callback"})))
