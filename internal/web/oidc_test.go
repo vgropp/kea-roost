@@ -41,6 +41,8 @@ type provider struct {
 	// who logs in next
 	sub, name string
 	groups    []string
+	// slash puts a trailing slash into the issuer, as authentik does
+	slash bool
 	// refuse answers the authorization with this error
 	refuse string
 	// tampering
@@ -66,7 +68,7 @@ func newProvider(t *testing.T, plain bool) *provider {
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		base := p.srv.URL
 		json.NewEncoder(w).Encode(map[string]any{
-			"issuer": base, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token",
+			"issuer": p.issuer(), "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token",
 			"userinfo_endpoint": base + "/userinfo", "jwks_uri": base + "/jwks",
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 		})
@@ -84,6 +86,16 @@ func newProvider(t *testing.T, plain bool) *provider {
 	}
 	t.Cleanup(p.srv.Close)
 	return p
+}
+
+// issuer is the name the provider gives itself.
+func (p *provider) issuer() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.slash {
+		return p.srv.URL + "/"
+	}
+	return p.srv.URL
 }
 
 func (p *provider) authorize(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +154,7 @@ func (p *provider) token(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	claims, _ := json.Marshal(map[string]any{
-		"iss": p.srv.URL, "sub": sub, "aud": clientID, "nonce": nonce,
+		"iss": p.issuer(), "sub": sub, "aud": clientID, "nonce": nonce,
 		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
 	})
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: p.key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k1"))
@@ -277,6 +289,19 @@ func TestSingleSignOnLinksTheExistingAccount(t *testing.T) {
 	e.idp.set(func(p *provider) { p.sub, p.name = "other", "admin" })
 	if _, reason = e.login(t); reason != "taken" {
 		t.Errorf("got %q", reason)
+	}
+}
+
+// authentik names its issuer with a trailing slash; go-oidc compares it exactly.
+func TestSingleSignOnWithTrailingSlashInTheIssuer(t *testing.T) {
+	e := startSSO(t, func(o *web.OIDC, _ *web.Auth) { o.Issuer += "/" })
+	e.idp.set(func(p *provider) { p.slash = true })
+	browser, reason := e.login(t)
+	if reason != "" {
+		t.Fatalf("refused: %s", reason)
+	}
+	if name, role := e.session(t, browser); name != "admin" || role != "admin" {
+		t.Fatalf("logged in as %q (%s)", name, role)
 	}
 }
 

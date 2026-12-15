@@ -189,7 +189,9 @@ func Load(getenv func(string) string) (*Config, error) {
 
 func loadOIDC(getenv func(string) string) (*OIDC, error) {
 	o := &OIDC{
-		Issuer:      strings.TrimRight(getenv("OIDC_ISSUER"), "/"),
+		// kept as written: the issuer of the provider has to match exactly, and some
+		// providers, such as authentik, have a trailing slash in it
+		Issuer:      getenv("OIDC_ISSUER"),
 		ClientID:    getenv("OIDC_CLIENT_ID"),
 		RedirectURL: getenv("OIDC_REDIRECT_URL"),
 		Label:       or(getenv("OIDC_LABEL"), "single sign-on"),
