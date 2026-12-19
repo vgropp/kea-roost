@@ -292,6 +292,7 @@ type ReservationView struct {
 	Options        []OptionView `json:"options"`
 	Classes        []string     `json:"classes"`
 	Comment        string       `json:"comment"`
+	Boot           kea.Boot     `json:"boot"`
 	InPool         bool         `json:"inPool"`
 	Lease          *LeaseView   `json:"lease"`
 	// IPv6 is what kea-dhcp6 has for the same MAC, if it is configured.
@@ -378,6 +379,7 @@ func (m *Manager) Reservations(ctx context.Context) (*ReservationList, error) {
 			Options:        optionViews(h),
 			Comment:        h.Comment(),
 			Classes:        h.Classes(),
+			Boot:           kea.BootOf(h),
 			Global:         h.SubnetID() == 0,
 		}
 		if idType == "hw-address" {
@@ -420,6 +422,8 @@ type PoolView struct {
 	Total    *int64   `json:"total"`
 	Assigned *int64   `json:"assigned"`
 	Percent  *float64 `json:"percent"`
+	// AdditionalClasses are the classes only this pool has Kea evaluate.
+	AdditionalClasses []AdditionalClassView `json:"additionalClasses,omitempty"`
 }
 
 // SubnetView is a subnet prepared for display.
@@ -443,22 +447,23 @@ type SubnetView struct {
 	AdditionalClasses []AdditionalClassView `json:"additionalClasses"`
 }
 
-// AdditionalClassView is an additional class of a subnet.
+// AdditionalClassView is an additional class of a subnet or pool.
 type AdditionalClassView struct {
 	Name    string       `json:"name"`
 	Test    string       `json:"test,omitempty"`
 	Options []kea.Option `json:"options"`
+	Boot    kea.Boot     `json:"boot"`
 	// Missing tells that no class of this name exists.
 	Missing bool `json:"missing,omitempty"`
 }
 
-// additionalClassViews describes the additional classes of a subnet.
-func additionalClassViews(s kea.Subnet, classes []kea.Class) []AdditionalClassView {
+// additionalClassViews describes the additional classes of a subnet or pool.
+func additionalClassViews(names []string, classes []kea.Class) []AdditionalClassView {
 	out := []AdditionalClassView{}
-	for _, name := range s.AdditionalClasses {
+	for _, name := range names {
 		v := AdditionalClassView{Name: name, Options: []kea.Option{}, Missing: true}
 		if i := slices.IndexFunc(classes, func(c kea.Class) bool { return c.Name == name }); i >= 0 {
-			v.Test, v.Options, v.Missing = classes[i].Test, classes[i].Options, false
+			v.Test, v.Options, v.Boot, v.Missing = classes[i].Test, classes[i].Options, classes[i].Boot, false
 		}
 		out = append(out, v)
 	}
@@ -615,7 +620,10 @@ func (m *Manager) Subnets(ctx context.Context) (*SubnetList, error) {
 	}
 	list.Subnets = subnetViews(subnets, stats, hosts, leases)
 	for i := range list.Subnets {
-		list.Subnets[i].AdditionalClasses = additionalClassViews(subnets[i], classes)
+		list.Subnets[i].AdditionalClasses = additionalClassViews(subnets[i].AdditionalClasses, classes)
+		for j, p := range subnets[i].Pools {
+			list.Subnets[i].Pools[j].AdditionalClasses = additionalClassViews(p.AdditionalClasses, classes)
+		}
 	}
 	return list, nil
 }

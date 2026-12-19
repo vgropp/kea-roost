@@ -719,3 +719,49 @@ func TestRealKeaAdditionalClasses(t *testing.T) {
 		t.Error("a class listed by a subnet was deleted")
 	}
 }
+
+func TestRealKeaNetworkBoot(t *testing.T) {
+	s := startKea(t, "")
+	ctx := context.Background()
+	uefi := kea.Boot{NextServer: "192.0.2.6", BootFileName: "grubx64.efi", ServerHostname: "tftp"}
+	// the tests offered in the class dialog
+	for name, test := range map[string]string{
+		"pxe-any":   "substring(option[60].hex,0,9) == 'PXEClient'",
+		"pxe-bios":  "option[93].hex == 0x0000",
+		"pxe-x64":   "option[93].hex == 0x0007 or option[93].hex == 0x0009",
+		"pxe-arm64": "option[93].hex == 0x000b",
+		"ipxe":      "option[77].hex == 'iPXE'",
+	} {
+		s.ok(s.mgr.CreateClass(ctx, "test", ClassInput{Name: name, Test: &test, Boot: &uefi}))
+	}
+	s.ok(s.mgr.CreateClass(ctx, "test", ClassInput{Name: "pool-boot", Additional: new(true), Boot: &uefi}))
+	s.ok(s.mgr.UpdateSubnet(ctx, "test", 1, SubnetInput{Pools: []string{"192.0.2.10-192.0.2.10", "192.0.2.100-192.0.2.199"}, Gateways: []string{"192.0.2.1"}, ValidLifetime: 7200,
+		PoolClasses: map[string][]string{"192.0.2.10-192.0.2.10": {"pool-boot"}}}))
+	own := kea.Boot{BootFileName: "pxelinux.0"}
+	s.ok(s.mgr.UpdateReservation(ctx, "test", ReservationInput{IdentifierType: "hw-address", Identifier: "02:00:00:00:00:01", IPAddress: "192.0.2.10", Hostname: "printer", Boot: &own}))
+	s.restart()
+
+	if got := kea.BootOf(s.host("192.0.2.10")); got != own {
+		t.Errorf("reservation %+v", got)
+	}
+	list, err := s.mgr.Classes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list.Classes {
+		if c.Name != "direct-dns" && c.Boot != uefi {
+			t.Errorf("class %+v", c)
+		}
+	}
+	view, err := s.mgr.Client(ctx, "192.0.2.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, o := range view.Explanation.Options {
+		got[o.Name] = o.Data + " from " + o.Source
+	}
+	if got["next-server field"] != "192.0.2.6 from class pool-boot" || got["boot-file-name field"] != "pxelinux.0 from reservation" {
+		t.Errorf("effective %v", got)
+	}
+}

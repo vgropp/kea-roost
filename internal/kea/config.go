@@ -15,6 +15,8 @@ type Pool struct {
 	ID    int64      `json:"id"`
 	First netip.Addr `json:"-"`
 	Last  netip.Addr `json:"-"`
+	// AdditionalClasses are the classes the pool itself has Kea evaluate.
+	AdditionalClasses []string `json:"additionalClasses,omitempty"`
 }
 
 // Contains reports whether ip is part of the pool.
@@ -135,6 +137,7 @@ type rawSubnet struct {
 	OptionData    []rawOption `json:"option-data"`
 	ValidLifetime *int64      `json:"valid-lifetime"`
 	rawAdditional
+	rawBoot
 }
 
 // rawAdditional reads the additional classes of a pool, subnet or shared network.
@@ -157,6 +160,39 @@ type rawScope struct {
 	ValidLifetime *int64      `json:"valid-lifetime"`
 	Subnets       []rawSubnet `json:"subnet4"`
 	rawAdditional
+	rawBoot
+}
+
+// rawScopes is everything in the configuration that sets values for a client.
+type rawScopes struct {
+	rawScope
+	SharedNetworks []rawScope `json:"shared-networks"`
+	Classes        []rawClass `json:"client-classes"`
+}
+
+func parseScopes(config json.RawMessage) (*rawScopes, error) {
+	var doc struct {
+		Dhcp4 rawScopes `json:"Dhcp4"`
+	}
+	if err := json.Unmarshal(config, &doc); err != nil {
+		return nil, fmt.Errorf("cannot read configuration: %w", err)
+	}
+	return &doc.Dhcp4, nil
+}
+
+// find returns a subnet and the shared network it belongs to; either can be nil.
+func (d *rawScopes) find(subnetID int64) (*rawSubnet, *rawScope) {
+	match := func(s rawSubnet) bool { return s.ID == subnetID }
+	if i := slices.IndexFunc(d.Subnets, match); i >= 0 {
+		return &d.Subnets[i], nil
+	}
+	for n := range d.SharedNetworks {
+		network := &d.SharedNetworks[n]
+		if i := slices.IndexFunc(network.Subnets, match); i >= 0 {
+			return &network.Subnets[i], network
+		}
+	}
+	return nil, nil
 }
 
 // Class is a configured client class.
@@ -167,6 +203,7 @@ type Class struct {
 	// Additional classes are only evaluated where a pool, subnet or shared network
 	// lists them, after the reservation lookup (only-in-additional-list).
 	Additional bool
+	Boot       Boot
 }
 
 type rawClass struct {
@@ -175,6 +212,7 @@ type rawClass struct {
 	OptionData     []rawOption `json:"option-data"`
 	OnlyInList     bool        `json:"only-in-additional-list"`
 	OnlyIfRequired bool        `json:"only-if-required"`
+	rawBoot
 }
 
 // OptionLayer is what one level of the configuration sets.
@@ -187,47 +225,40 @@ type OptionLayer struct {
 // to the strongest: global, classes, shared network, subnet, pool. Of two classes
 // the first one wins. A reservation is stronger than all of these.
 func OptionLayers(config json.RawMessage, subnetID int64, ip netip.Addr, classes []string) ([]OptionLayer, error) {
-	var doc struct {
-		Dhcp4 struct {
-			rawScope
-			SharedNetworks []rawScope `json:"shared-networks"`
-			Classes        []rawClass `json:"client-classes"`
-		} `json:"Dhcp4"`
+	doc, err := parseScopes(config)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(config, &doc); err != nil {
-		return nil, fmt.Errorf("cannot read configuration: %w", err)
+	layers := []OptionLayer{{"global", mergeOptions(doc.OptionData)}}
+	layers = append(layers, classLayers(doc.Classes, classes, func(c rawClass) []Option { return mergeOptions(c.OptionData) })...)
+	subnet, network := doc.find(subnetID)
+	if network != nil {
+		layers = append(layers, OptionLayer{"shared network " + network.Name, mergeOptions(network.OptionData)})
 	}
-	options := func(raw []rawOption) []Option { return mergeOptions(raw) }
-	layers := []OptionLayer{{"global", options(doc.Dhcp4.OptionData)}}
-	for _, name := range slices.Backward(classes) {
-		for _, c := range doc.Dhcp4.Classes {
-			if c.Name == name {
-				layers = append(layers, OptionLayer{"class " + name, options(c.OptionData)})
-			}
-		}
+	if subnet == nil {
+		return layers, nil
 	}
-	add := func(raw rawSubnet) {
-		layers = append(layers, OptionLayer{"subnet " + raw.Subnet, options(raw.OptionData)})
-		for _, rp := range raw.Pools {
-			if p, err := ParsePool(rp.Pool); err == nil && ip.IsValid() && p.Contains(ip) {
-				layers = append(layers, OptionLayer{"pool " + rp.Pool, options(rp.OptionData)})
-			}
-		}
-	}
-	for _, raw := range doc.Dhcp4.Subnets {
-		if raw.ID == subnetID {
-			add(raw)
-		}
-	}
-	for _, network := range doc.Dhcp4.SharedNetworks {
-		for _, raw := range network.Subnets {
-			if raw.ID == subnetID {
-				layers = append(layers, OptionLayer{"shared network " + network.Name, options(network.OptionData)})
-				add(raw)
-			}
+	layers = append(layers, OptionLayer{"subnet " + subnet.Subnet, mergeOptions(subnet.OptionData)})
+	for _, rp := range subnet.Pools {
+		if p, err := ParsePool(rp.Pool); err == nil && ip.IsValid() && p.Contains(ip) {
+			layers = append(layers, OptionLayer{"pool " + rp.Pool, mergeOptions(rp.OptionData)})
 		}
 	}
 	return layers, nil
+}
+
+// classLayers returns what the classes of a client set, the first class last
+// because it wins.
+func classLayers(defined []rawClass, names []string, values func(rawClass) []Option) []OptionLayer {
+	var out []OptionLayer
+	for _, name := range slices.Backward(names) {
+		for _, c := range defined {
+			if c.Name == name {
+				out = append(out, OptionLayer{"class " + name, values(c)})
+			}
+		}
+	}
+	return out
 }
 
 // ParseClasses extracts the client classes from a config-get answer.
@@ -242,7 +273,7 @@ func ParseClasses(config json.RawMessage) ([]Class, error) {
 	}
 	out := make([]Class, 0, len(doc.Dhcp4.Classes))
 	for _, c := range doc.Dhcp4.Classes {
-		out = append(out, Class{c.Name, c.Test, mergeOptions(c.OptionData), c.OnlyInList || c.OnlyIfRequired})
+		out = append(out, Class{c.Name, c.Test, mergeOptions(c.OptionData), c.OnlyInList || c.OnlyIfRequired, c.boot()})
 	}
 	return out, nil
 }
@@ -251,36 +282,23 @@ func ParseClasses(config json.RawMessage) ([]Class, error) {
 // the subnet with the address ip: those of its pool, of the subnet and of its
 // shared network, in this order.
 func AdditionalClasses(config json.RawMessage, subnetID int64, ip netip.Addr) ([]string, error) {
-	var doc struct {
-		Dhcp4 struct {
-			rawScope
-			SharedNetworks []rawScope `json:"shared-networks"`
-		} `json:"Dhcp4"`
+	doc, err := parseScopes(config)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(config, &doc); err != nil {
-		return nil, fmt.Errorf("cannot read configuration: %w", err)
+	subnet, network := doc.find(subnetID)
+	if subnet == nil {
+		return nil, nil
 	}
 	var out []string
-	add := func(raw rawSubnet, network rawScope) {
-		for _, rp := range raw.Pools {
-			if p, err := ParsePool(rp.Pool); err == nil && ip.IsValid() && p.Contains(ip) {
-				out = append(out, rp.list()...)
-			}
+	for _, rp := range subnet.Pools {
+		if p, err := ParsePool(rp.Pool); err == nil && ip.IsValid() && p.Contains(ip) {
+			out = append(out, rp.list()...)
 		}
-		out = append(out, raw.list()...)
+	}
+	out = append(out, subnet.list()...)
+	if network != nil {
 		out = append(out, network.list()...)
-	}
-	for _, raw := range doc.Dhcp4.Subnets {
-		if raw.ID == subnetID {
-			add(raw, rawScope{})
-		}
-	}
-	for _, network := range doc.Dhcp4.SharedNetworks {
-		for _, raw := range network.Subnets {
-			if raw.ID == subnetID {
-				add(raw, network)
-			}
-		}
 	}
 	return out, nil
 }
@@ -414,6 +432,7 @@ func buildSubnet(raw rawSubnet, network string, global, shared rawScope) (Subnet
 			return Subnet{}, fmt.Errorf("subnet %d: pool %q is no IPv4 range", raw.ID, rp.Pool)
 		}
 		p.ID = int64(i)
+		p.AdditionalClasses = rp.list()
 		if rp.PoolID != nil {
 			p.ID = *rp.PoolID
 		}

@@ -61,6 +61,7 @@ type ClientReservation struct {
 	Hostname       string   `json:"hostname"`
 	Classes        []string `json:"classes"`
 	Comment        string   `json:"comment"`
+	Boot           kea.Boot `json:"boot"`
 }
 
 // ClientDevice is what the network knows about a client.
@@ -313,14 +314,20 @@ func explain(in explainInput) (*Explanation, error) {
 	if subnet.ValidLifetime != nil {
 		add(SeverityInfo, "Lifetime", "%s.", readableSeconds(*subnet.ValidLifetime))
 	}
-	layers, err := kea.OptionLayers(in.config, subnet.ID, ip, append(slices.Clone(classes), added...))
+	all := append(slices.Clone(classes), added...)
+	layers, err := kea.OptionLayers(in.config, subnet.ID, ip, all)
+	if err != nil {
+		return nil, err
+	}
+	boot, err := kea.BootLayers(in.config, subnet.ID, all)
 	if err != nil {
 		return nil, err
 	}
 	if active {
 		layers = append(layers, kea.OptionLayer{Source: "reservation", Options: hostOptions(in.host)})
+		boot = append(boot, kea.OptionLayer{Source: "reservation", Options: kea.BootOf(in.host).Fields()})
 	}
-	e.Options = effectiveOptions(layers)
+	e.Options = append(effectiveOptions(boot), effectiveOptions(layers)...)
 	return e, nil
 }
 
@@ -540,7 +547,7 @@ func (m *Manager) Client(ctx context.Context, id string) (*ClientView, error) {
 	other := ""
 	if host != nil {
 		idType, hostID := host.Identifier()
-		v.Reservation = &ClientReservation{host.SubnetID(), idType, hostID, host.IP(), host.Hostname(), host.Classes(), host.Comment()}
+		v.Reservation = &ClientReservation{host.SubnetID(), idType, hostID, host.IP(), host.Hostname(), host.Classes(), host.Comment(), kea.BootOf(host)}
 		if host.Hostname() != "" {
 			v.Name = host.Hostname()
 		}

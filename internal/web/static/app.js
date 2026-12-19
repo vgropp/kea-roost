@@ -540,13 +540,67 @@ function whereCell(w, full) {
   return h('span', { class: 'where', title }, bars, w.accessPoint, full ? ` ${w.signal}` : '');
 }
 
+// bootTexts lists what a reservation or class sets for booting from the network.
+function bootTexts(b) {
+  return [['next-server', b?.nextServer], ['boot-file-name', b?.bootFileName], ['server-hostname', b?.serverHostname]]
+    .filter(([, value]) => value).map(([name, value]) => `${name}=${value}`);
+}
+
+function optionTexts(options) {
+  return options.map(o => `${o.name || o.code}=${o.data}`);
+}
+
+// settingTexts lists everything a class or reservation sets.
+function settingTexts(c) {
+  return [...bootTexts(c.boot), ...optionTexts(c.options)];
+}
+
+// classPicker offers classes by name; read returns the checked ones in this order.
+function classPicker(names, checked) {
+  const boxes = names.map(name => h('input', { type: 'checkbox', 'aria-label': name, checked: checked.includes(name), 'data-name': name }));
+  return {
+    el: boxes.length ? h('div', { class: 'class-list' }, boxes.map(box => h('label', {}, box, box.dataset.name))) : null,
+    read: () => boxes.filter(box => box.checked).map(box => box.dataset.name),
+  };
+}
+
+// bootTag marks a reservation with its own boot settings.
+function bootTag(b) {
+  const texts = bootTexts(b);
+  return texts.length ? h('span', { class: 'tag', title: texts.join('\n') }, 'PXE') : null;
+}
+
+// bootFields edits the boot settings of a reservation or class; extra is shown
+// below them.
+function bootFields(b, ...extra) {
+  const server = h('input', { class: 'mono-input', value: b?.nextServer || '', placeholder: '192.0.2.5' });
+  const file = h('input', { class: 'mono-input', value: b?.bootFileName || '', placeholder: 'pxelinux.0' });
+  const name = h('input', { class: 'mono-input', value: b?.serverHostname || '', placeholder: 'rarely needed' });
+  return {
+    el: h('details', { class: 'boot-fields', open: bootTexts(b).length > 0 }, h('summary', {}, 'Network boot (PXE)'),
+      h('div', { class: 'field-row' }, field('TFTP server (next-server)', server), field('Boot file (boot-file-name)', file)),
+      field('Server name (server-hostname)', name), extra),
+    read: () => ({ nextServer: server.value.trim(), bootFileName: file.value.trim(), serverHostname: name.value.trim() }),
+  };
+}
+
+// Tests for the clients of a network boot class. Option 93 is the architecture,
+// 60 the vendor class and 77 the user class, which iPXE sets.
+const BOOT_TESTS = [
+  ['Any PXE client', "substring(option[60].hex,0,9) == 'PXEClient'"],
+  ['PXE with BIOS', 'option[93].hex == 0x0000'],
+  ['PXE with UEFI, x64', 'option[93].hex == 0x0007 or option[93].hex == 0x0009'],
+  ['PXE with UEFI, ARM64', 'option[93].hex == 0x000b'],
+  ['iPXE', "option[77].hex == 'iPXE'"],
+];
+
 // Options of each client class by name, for the tooltip of its tag.
 let classOptions = new Map();
 
 async function loadClassOptions() {
   try {
     const list = await api('GET', 'classes');
-    classOptions = new Map(list.classes.map(c => [c.name, c.options.map(o => `${o.name || o.code}=${o.data}`).join('\n')]));
+    classOptions = new Map(list.classes.map(c => [c.name, settingTexts(c).join('\n')]));
   } catch {
     // without the details a tag still shows the name
   }
@@ -593,9 +647,10 @@ async function reservationDialog(subnets, existing, reload, defaultGlobal, prefi
   const ip = h('input', { class: 'mono-input', value: r.ipAddress || '', placeholder: '192.0.2.10' });
   const hostname = h('input', { class: 'mono-input', value: r.hostname || '' });
   const comment = h('input', { value: r.comment || '' });
-  const classes = available.map(c => h('input', { type: 'checkbox', 'aria-label': c.name, checked: (r.classes || []).includes(c.name), 'data-name': c.name }));
+  const classes = classPicker(available.map(c => c.name), r.classes || []);
   const options = h('div', {});
   (r.options || []).forEach(o => optionRow(options, o));
+  const boot = bootFields(r.boot);
   const error = h('div');
   const save = h('button', { class: 'primary', type: 'submit' }, editing ? 'Save' : 'Create');
 
@@ -606,8 +661,9 @@ async function reservationDialog(subnets, existing, reload, defaultGlobal, prefi
     ipAddress: ip.value.trim(),
     hostname: hostname.value.trim(),
     comment: comment.value.trim(),
-    classes: classes.filter(c => c.checked).map(c => c.dataset.name),
+    classes: classes.read(),
     options: readRows(options),
+    boot: boot.read(),
   });
   const body = () => {
     const input = collect();
@@ -671,8 +727,8 @@ async function reservationDialog(subnets, existing, reload, defaultGlobal, prefi
     h('div', { class: 'field-row' }, field('IP address', ip), field('Hostname', hostname)),
     hints,
     field('Comment', comment),
-    classes.length ? h('div', { class: 'field' }, h('label', {}, 'Client classes'),
-      h('div', { class: 'class-list' }, classes.map((c, i) => h('label', {}, c, available[i].name)))) : null,
+    classes.el ? h('div', { class: 'field' }, h('label', {}, 'Client classes'), classes.el) : null,
+    boot.el,
     h('div', { class: 'field' }, h('label', {}, 'DHCP options'), options,
       h('div', {}, h('button', { type: 'button', class: 'small', onclick: () => optionRow(options, {}) }, 'Add option'))),
     error,
@@ -711,10 +767,10 @@ pages.reservations = params => {
       },
       { key: 'subnet', label: 'Subnet', class: 'mono', render: r => [r.subnet === 'global' ? null : r.subnet, r.global ? ' ' : null, r.global ? h('span', { class: 'tag', title: 'Global reservation (subnet ID 0)' }, 'global') : null] },
       {
-        key: 'options', label: 'Options', class: 'mono', sort: r => r.options.length,
-        search: r => r.options.map(o => o.name + ' ' + o.data).join(' '),
-        render: r => r.options.length
-          ? h('span', { class: 'tag', title: r.options.map(o => `${o.name || o.code}=${o.data}`).join('\n') }, String(r.options.length))
+        key: 'options', label: 'Options', class: 'mono', sort: r => settingTexts(r).length,
+        search: r => [...r.options.map(o => o.name + ' ' + o.data), ...bootTexts(r.boot), bootTag(r.boot)?.textContent].join(' '),
+        render: r => settingTexts(r).length
+          ? [bootTag(r.boot), ' ', r.options.length ? h('span', { class: 'tag', title: optionTexts(r.options).join('\n') }, String(r.options.length)) : null]
           : '–',
       },
       { key: 'classes', label: 'Classes', search: r => r.classes.join(' '), sort: r => r.classes.join(' '), render: r => r.classes.length ? classTags(r.classes) : '–' },
@@ -1305,6 +1361,13 @@ function classDialog(existing, reload) {
   const additional = h('input', { type: 'checkbox', checked: !!existing?.additional });
   const options = h('div', {});
   (existing?.options || [{}]).forEach(o => optionRow(options, o));
+  const preset = h('select', {}, h('option', { value: '' }, 'Choose…'), BOOT_TESTS.map(([label, value]) => h('option', { value }, label)));
+  const showPreset = () => { preset.value = BOOT_TESTS.some(([, value]) => value === test.value.trim()) ? test.value.trim() : ''; };
+  showPreset();
+  test.addEventListener('input', showPreset);
+  preset.addEventListener('change', () => { if (preset.value) test.value = preset.value; });
+  const boot = bootFields(existing?.boot, field('Fill in the test above for', preset),
+    h('p', { class: 'muted' }, 'With a test, the class applies to every client that matches. For chosen devices, leave the test empty and tick the class in their reservations.'));
   const error = h('div');
   const save = h('button', { class: 'primary', type: 'submit' }, existing ? 'Save' : 'Create');
   showDialog(h('form', {
@@ -1312,7 +1375,7 @@ function classDialog(existing, reload) {
       ev.preventDefault();
       save.disabled = true;
       error.replaceChildren();
-      const body = { name: name.value.trim(), test: test.value.trim(), additional: additional.checked, options: readRows(options) };
+      const body = { name: name.value.trim(), test: test.value.trim(), additional: additional.checked, options: readRows(options).filter(o => o.name || o.code || o.data), boot: boot.read() };
       try {
         showResult(existing
           ? await api('PUT', 'classes/' + encodeURIComponent(existing.name), body)
@@ -1326,8 +1389,9 @@ function classDialog(existing, reload) {
     h('h2', {}, existing ? `Edit class ${existing.name}` : 'Create class'),
     field('Name', name),
     field('Test (empty: only where assigned)', test),
-    h('label', { class: 'check' }, additional, 'Additional class: only where a subnet lists it, tested after the reservation lookup'),
-    h('p', { class: 'muted' }, "An additional class can test classes that reservations assign, such as not member('direct-dns'). A test may only name classes listed above it."),
+    h('label', { class: 'check' }, additional, 'Supports subnets and pools (Kea: additional class)'),
+    h('p', { class: 'muted' }, 'Reservations can use any class, with or without this. If the class has a test, it then only applies in the subnets and pools where you tick it, not in the whole network.'),
+    boot.el,
     h('div', { class: 'field' }, h('label', {}, 'DHCP options'), options,
       h('div', {}, h('button', { type: 'button', class: 'small', onclick: () => optionRow(options, {}) }, 'Add option'))),
     error,
@@ -1345,12 +1409,12 @@ pages.classes = params => {
     columns: [
       {
         key: 'name', label: 'Class', class: 'mono', search: r => r.name,
-        render: r => [r.name, r.additional ? [' ', h('span', { class: 'tag', title: 'Only where a subnet lists it, tested after the reservation lookup' }, 'additional')] : null],
+        render: r => [r.name, r.additional ? [' ', h('span', { class: 'tag', title: 'Reservations can use it like any class, and it can be ticked in the edit form of a subnet. Kea calls it an additional class.' }, 'supports subnets and pools')] : null],
       },
       {
         key: 'options', label: 'Options', class: 'mono', noSort: true,
-        search: r => r.options.map(o => `${o.name} ${o.data}`).join(' '),
-        render: r => r.options.length ? r.options.map(o => h('div', {}, `${o.name || o.code}=${o.data}`)) : '–',
+        search: r => settingTexts(r).join(' '),
+        render: r => settingTexts(r).length ? settingTexts(r).map(text => h('div', {}, text)) : '–',
       },
       { key: 'test', label: 'Test', class: 'mono' },
       { key: 'reservations', label: 'Reservations', class: 'mono', render: r => h('a', { href: searchLink('reservations', r.name) }, String(r.reservations)) },
@@ -1398,10 +1462,14 @@ function pdPoolRow(list, p) {
   list.append(row);
 }
 
-function poolRow(list, value, v6) {
+// poolRow edits a pool. classNames are the additional classes it can list, none for
+// IPv6.
+function poolRow(list, value, v6, classNames = [], listed = []) {
   const input = h('input', { class: 'mono-input', placeholder: v6 ? 'fd00:db8:1::1000-fd00:db8:1::ffff' : '192.0.2.100-192.0.2.199', 'aria-label': 'Pool', value });
-  const row = h('div', { class: 'pool-row' }, input, h('button', { type: 'button', class: 'small', onclick: () => row.remove() }, '×'));
-  rowReaders.set(row, () => input.value.trim());
+  const classes = classPicker(classNames, listed);
+  const row = h('div', { class: 'pool-row' }, input, h('button', { type: 'button', class: 'small', onclick: () => row.remove() }, '×'),
+    classes.el ? h('div', { class: 'pool-class-list' }, h('span', { class: 'muted' }, 'Classes only for this pool (Kea: additional classes)'), classes.el) : null);
+  rowReaders.set(row, () => ({ pool: input.value.trim(), classes: classes.read() }));
   list.append(row);
 }
 
@@ -1447,12 +1515,16 @@ async function subnetDialog(s, reload, v6 = false) {
   const base = v6 ? 'dhcp6/subnets/' : 'subnets/';
   // additional classes exist for kea-dhcp4 only; without the class list the
   // field is left out and the subnet keeps its list
-  const listed = s.additionalClasses?.map(c => c.name) ?? [];
   const known = v6 ? null : (await api('GET', 'classes').catch(() => null))?.classes;
-  const candidates = known ? [...listed, ...known.filter(c => c.additional && !listed.includes(c.name)).map(c => c.name)] : [];
-  const additional = candidates.map(name => h('input', { type: 'checkbox', 'aria-label': name, checked: listed.includes(name), 'data-name': name }));
+  // the listed classes come first and in their order, which Kea evaluates them in
+  const pick = place => {
+    const listed = place.additionalClasses?.map(c => c.name) ?? [];
+    return [known ? [...listed, ...known.filter(c => c.additional && !listed.includes(c.name)).map(c => c.name)] : [], listed];
+  };
+  const additional = classPicker(...pick(s));
   const pools = h('div', {});
-  s.pools.forEach(p => poolRow(pools, p.pool, v6));
+  const addPool = p => poolRow(pools, p.pool ?? '', v6, ...pick(p));
+  s.pools.forEach(addPool);
   const gateways = ownInput(s, 'routers', s.gateways || []);
   const dns = ownInput(s, v6 ? 'dns-servers' : 'domain-name-servers', s.dnsServers || []);
   const lifetime = h('input', { class: 'mono-input', type: 'number', min: '1', value: s.validLifetime ?? '' });
@@ -1462,18 +1534,18 @@ async function subnetDialog(s, reload, v6 = false) {
   const error = h('div');
   const save = h('button', { class: 'primary', type: 'submit' }, 'Save');
   const show = list => error.replaceChildren(h('div', { class: 'notes' }, list.map(p => h('div', { class: 'note crit' }, p))));
-  const input = () => v6 ? {
-    pools: readRows(pools).filter(Boolean),
-    dnsServers: splitList(dns.value),
-    validLifetime: Number(lifetime.value),
-    preferredLifetime: Number(preferred.value),
-    pdPools: readRows(pdPools).filter(Boolean),
-  } : {
-    pools: readRows(pools).filter(Boolean),
-    gateways: splitList(gateways.value),
-    dnsServers: splitList(dns.value),
-    validLifetime: Number(lifetime.value),
-    ...(known ? { additionalClasses: additional.filter(c => c.checked).map(c => c.dataset.name) } : {}),
+  const input = () => {
+    const rows = readRows(pools).filter(p => p.pool);
+    const common = { pools: rows.map(p => p.pool), dnsServers: splitList(dns.value), validLifetime: Number(lifetime.value) };
+    return v6 ? {
+      ...common,
+      preferredLifetime: Number(preferred.value),
+      pdPools: readRows(pdPools).filter(Boolean),
+    } : {
+      ...common,
+      gateways: splitList(gateways.value),
+      ...(known ? { additionalClasses: additional.read(), poolClasses: Object.fromEntries(rows.map(p => [p.pool, p.classes])) } : {}),
+    };
   };
   const apply = async body => showResult(await api('PUT', base + s.id, body), reload);
   const form = h('form', {
@@ -1502,15 +1574,16 @@ async function subnetDialog(s, reload, v6 = false) {
   },
     h('h2', {}, `Edit subnet ${s.subnet}`),
     h('div', { class: 'field' }, h('label', {}, 'Pools'), pools,
-      h('div', {}, h('button', { type: 'button', class: 'small', onclick: () => poolRow(pools, '', v6) }, 'Add pool'))),
+      h('div', {}, h('button', { type: 'button', class: 'small', onclick: () => addPool({}) }, 'Add pool'))),
     v6 ? h('div', { class: 'field' }, h('label', {}, 'Prefix pools, for routers'), pdPools,
       h('div', {}, h('button', { type: 'button', class: 'small', onclick: () => pdPoolRow(pdPools) }, 'Add prefix pool'))) : null,
     v6 ? null : field('Gateway', gateways),
     field('DNS servers', dns),
     field(v6 ? 'Valid lifetime (seconds)' : 'Lease lifetime (seconds)', lifetime),
     v6 ? field('Preferred lifetime (seconds)', preferred) : null,
-    additional.length ? h('div', { class: 'field' }, h('label', {}, 'Additional classes, tested after the reservation lookup'),
-      h('div', { class: 'class-list' }, additional.map(c => h('label', {}, c, c.dataset.name)))) : null,
+    additional.el ? h('div', { class: 'field' }, h('label', {}, 'Classes for the whole subnet (Kea: additional classes)'), additional.el) : null,
+    known && !additional.el ? h('p', { class: 'muted no-classes' }, 'To choose a class here, such as for network boot, first tick "Supports subnets and pools" in the class, on the ',
+      h('a', { href: '#/classes', onclick: closeDialog }, 'Classes page'), '.') : null,
     error,
     h('div', { class: 'dialog-actions' }, h('button', { type: 'button', onclick: closeDialog }, 'Cancel'), save));
   showDialog(form);
@@ -1533,12 +1606,14 @@ function subnetCard(s, editable, reload) {
           s.outsidePools != null ? dl('Leases outside pools', fmtCount(s.outsidePools)) : null,
           dl('Reservations', h('a', { href: `#/reservations?subnet=${encodeURIComponent(s.subnet)}` }, fmtCount(s.reservations))),
           s.declined ? dl('Declined', fmtCount(s.declined)) : null,
-          s.additionalClasses?.length ? dl('Additional classes', s.additionalClasses.map(c => h('div', {},
+          s.additionalClasses?.length ? dl('Classes', s.additionalClasses.map(c => h('div', {},
             h('a', { class: 'tag', href: '#/classes', title: c.test ? 'Applies if the client matches ' + c.test : 'Applies to every client of the subnet' }, c.name),
-            c.missing ? h('span', { class: 'state crit' }, 'missing') : ' ' + c.options.map(o => `${o.name || o.code}=${o.data}`).join(', ')))) : null,
+            c.missing ? h('span', { class: 'state crit' }, 'missing') : ' ' + settingTexts(c).join(', ')))) : null,
           s.options.filter(o => !['routers', 'domain-name-servers'].includes(o.name)).map(o => dl(o.name || `Option ${o.code}`, o.data || '–'))),
         h('div', {}, s.pools.length
-          ? s.pools.map(p => meterRow(p.pool, p.assigned, p.total, p.percent))
+          ? s.pools.map(p => [meterRow(p.pool, p.assigned, p.total, p.percent),
+            p.additionalClasses?.length ? h('div', { class: 'pool-classes muted' }, 'Classes of this pool:', p.additionalClasses.map(c => [' ',
+              h('a', { class: 'tag', href: '#/classes', title: settingTexts(c).join('\n') }, c.name), c.missing ? h('span', { class: 'state crit' }, 'missing') : null])) : null])
           : h('div', { class: 'empty' }, 'No pools'))),
       addressMap(s)));
 }
@@ -1915,6 +1990,7 @@ function clientBody(c) {
         ['Hostname', r.hostname || '–'],
         ['Scope', r.subnetId ? `subnet ${r.subnetId}` : 'global'],
         r.classes.length ? ['Classes', classTags(r.classes)] : null,
+        bootTexts(r.boot).length ? ['Network boot', bootTexts(r.boot).map(text => h('div', { class: 'mono' }, text))] : null,
         r.comment ? ['Comment', r.comment] : null,
       ], 'No reservation', reserveClient(c)),
       clientCard('Network', d && [

@@ -44,6 +44,9 @@ func showcase(b *browser) {
 			if d.class != "" {
 				host["client-classes"] = []any{d.class}
 			}
+			if d.name == "homeassistant" {
+				host["next-server"], host["boot-file-name"] = "192.0.2.5", "bootcode.bin"
+			}
 			b.fake.Hosts = append(b.fake.Hosts, host)
 		}
 		if d.leased {

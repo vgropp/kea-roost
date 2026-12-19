@@ -256,6 +256,10 @@ dialog h2 { font: 600 16px var(--sans); color: var(--ink); text-transform: none;
 .pool-row.pd-row { grid-template-columns: 1fr auto 6em auto; align-items: center; }
 .subnet-edit { margin-left: 10px; text-transform: none; letter-spacing: 0; }
 .class-list { display: flex; gap: 14px; flex-wrap: wrap; font-family: var(--mono); font-size: 13px; }
+.pool-class-list { grid-column: 1 / -1; }
+.pool-classes { margin-bottom: 8px; }
+.boot-fields { margin-bottom: 12px; }
+.boot-fields summary { cursor: pointer; margin-bottom: 8px; }
 .class-list label { flex-direction: row; align-items: center; gap: 6px; }
 .field .class-list input { width: auto; }
 .note.hint { display: flex; gap: 6px; align-items: baseline; font-size: 12px; font-weight: 600; padding: 4px 10px; }

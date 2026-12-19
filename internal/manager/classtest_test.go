@@ -243,7 +243,7 @@ func TestAdditionalClassChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(warnings, "\n")
-	for _, want := range []string{"wins over class lan-dns", "wins over class direct-dns", "direct-dns is not marked as additional"} {
+	for _, want := range []string{"wins over class lan-dns", "wins over class direct-dns", "direct-dns does not support subnets and pools"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %v", want, warnings)
 		}
