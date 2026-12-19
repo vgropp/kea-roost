@@ -3,7 +3,7 @@ module github.com/vgropp/kea-roost
 go 1.26.0
 
 require (
-	github.com/boombuler/barcode v1.1.1
+	github.com/boombuler/barcode v1.2.0
 	github.com/chromedp/cdproto v0.161.4
 	github.com/chromedp/chromedp v0.24.8
 	github.com/coreos/go-oidc/v3 v3.21.0
