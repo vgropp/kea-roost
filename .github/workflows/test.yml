@@ -13,8 +13,13 @@ on:
 permissions:
   contents: read
 
+# A branch of Renovate is tested when it is pushed, so a pull request for it runs
+# nothing. GitHub counts a skipped job as passed: the skipped ones have another name, so
+# that they cannot stand in for a required check that failed on the branch.
 jobs:
   test:
+    name: ${{ startsWith(github.head_ref, 'renovate/') && 'test (see branch)' || 'test' }}
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     # Debian offers Kea 3.0 through backports, Ubuntu does not
     container: debian:trixie@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
@@ -55,6 +60,8 @@ jobs:
 
   # The browser tests are slow, so they run next to the others.
   e2e:
+    name: ${{ startsWith(github.head_ref, 'renovate/') && 'e2e (see branch)' || 'e2e' }}
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     container: debian:trixie@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
     env:
@@ -94,6 +101,8 @@ jobs:
       - run: go test -tags e2e ./internal/web
 
   lint:
+    name: ${{ startsWith(github.head_ref, 'renovate/') && 'lint (see branch)' || 'lint' }}
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -148,6 +157,8 @@ jobs:
           npm run lint
 
   docker:
+    name: ${{ startsWith(github.head_ref, 'renovate/') && 'docker (see branch)' || 'docker' }}
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
