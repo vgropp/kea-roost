@@ -19,11 +19,11 @@ jobs:
     # Debian offers Kea 3.0 through backports, Ubuntu does not
     container: debian:trixie@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
     steps:
-      - name: Install Kea and Chromium
+      - name: Install Kea
         run: |
           echo "deb http://deb.debian.org/debian trixie-backports main" > /etc/apt/sources.list.d/backports.list
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev chromium
+          apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev
           apt-get install -y --no-install-recommends -t trixie-backports kea-dhcp4-server kea-dhcp6-server
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -52,6 +52,45 @@ jobs:
       - run: go vet ./...
       - run: go test -race -shuffle=on ./...
       - run: go test -tags kea ./internal/manager
+
+  # The browser tests are slow, so they run next to the others.
+  e2e:
+    runs-on: ubuntu-latest
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    env:
+      CGO_ENABLED: "0" # no C compiler in this job
+    steps:
+      - name: Install Chromium
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git chromium
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          # The default is go.mod. Another file gives this job a build cache of its own:
+          # it would share one with the test job, which builds other packages.
+          cache-dependency-path: go.sum
+
+      # The vendor table is not in the repository and its source changes weekly.
+      - name: Compute the cache week
+        id: week
+        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: oui
+        with:
+          path: internal/oui/oui.tsv.gz
+          key: oui-${{ steps.week.outputs.week }}
+
+      - name: Fetch the vendor table
+        if: steps.oui.outputs.cache-hit != 'true'
+        run: go run ./cmd/oui-update
+
       - run: go test -tags e2e ./internal/web
 
   lint:

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,33 @@ var monitorAnswer, dashboardAnswer string
 
 // withoutPeer starts the next browser with a single Kea server without HA.
 var withoutPeer bool
+
+// stopBrowser ends the browser, once a test has started it.
+var stopBrowser = func() {}
+
+// sharedBrowser starts the one Chromium of all tests, as starting it takes longer
+// than most tests. Each test gets a browser context of its own in it.
+var sharedBrowser = sync.OnceValues(func() (context.Context, error) {
+	// The password store flag keeps Chromium from waiting for a locked keyring.
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
+		chromedp.Headless, chromedp.NoSandbox, chromedp.DisableGPU, chromedp.NoFirstRun, chromedp.NoDefaultBrowserCheck,
+		chromedp.Flag("password-store", "basic"),
+		chromedp.WindowSize(viewportWidth, viewportHeight),
+	)
+	stopBrowser = cancelAlloc
+	ctx, _ := chromedp.NewContext(allocCtx)
+	// The browser lives as long as the context of its first step, so that context
+	// cannot carry the timeout.
+	watchdog := time.AfterFunc(browserTimeout, cancelAlloc)
+	defer watchdog.Stop()
+	return ctx, chromedp.Do(ctx, chromedp.Navigate("about:blank"))
+})
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	stopBrowser()
+	os.Exit(code)
+}
 
 type browser struct {
 	t     *testing.T
@@ -162,14 +190,14 @@ func startWith(t *testing.T, accounts web.Auth, loggedIn bool) *browser {
 	t.Cleanup(srv.Close)
 	// every page starts logged in; the login form has tests of its own
 
-	// The password store flag keeps Chromium from waiting for a locked keyring.
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		chromedp.Headless, chromedp.NoSandbox, chromedp.DisableGPU, chromedp.NoFirstRun, chromedp.NoDefaultBrowserCheck,
-		chromedp.Flag("password-store", "basic"),
-		chromedp.WindowSize(viewportWidth, viewportHeight),
-	)
-	t.Cleanup(cancelAlloc)
-	ctx, cancelCtx := chromedp.NewContext(allocCtx)
+	shared, err := sharedBrowser()
+	if err != nil {
+		t.Fatalf("starting the browser: %v", err)
+	}
+	if shared.Err() != nil {
+		t.Fatal("the browser of all tests ended early")
+	}
+	ctx, cancelCtx := chromedp.NewContext(shared, chromedp.WithNewBrowserContext())
 	t.Cleanup(cancelCtx)
 	ctx, cancelTimeout := context.WithTimeout(ctx, browserTimeout)
 	t.Cleanup(cancelTimeout)

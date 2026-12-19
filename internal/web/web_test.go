@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -26,7 +28,29 @@ const payload = `{"subnetId":1,"identifierType":"hw-address","identifier":"aa:bb
 const (
 	adminPassword  = "admin passphrase"
 	viewerPassword = "viewer passphrase"
+	usersFile      = "users.json" // as in package auth
 )
+
+// accountsFile is the users file with an admin and a viewer. It is made once, as
+// hashing the passwords is slow on purpose.
+var accountsFile = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "accounts")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	users, err := auth.LoadUsers(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := users.Add("admin", auth.RoleAdmin, adminPassword, time.Now()); err != nil {
+		return nil, err
+	}
+	if err := users.Add("viewer", auth.RoleViewer, viewerPassword, time.Now()); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(dir, usersFile))
+})
 
 // testAuth has an admin and a viewer account. A SetupCode leaves the accounts empty,
 // for the onboarding.
@@ -35,17 +59,19 @@ func testAuth(t *testing.T, a web.Auth) web.Auth {
 	if a.Users != nil {
 		return a
 	}
-	users, err := auth.LoadUsers(t.TempDir())
+	dir := t.TempDir()
+	if a.SetupCode == "" {
+		accounts, err := accountsFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, usersFile), accounts, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users, err := auth.LoadUsers(dir)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if a.SetupCode == "" {
-		if err := users.Add("admin", auth.RoleAdmin, adminPassword, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		if err := users.Add("viewer", auth.RoleViewer, viewerPassword, time.Now()); err != nil {
-			t.Fatal(err)
-		}
 	}
 	a.Users = users
 	return a
