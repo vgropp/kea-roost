@@ -2,9 +2,10 @@ name: ci
 
 on:
   # Other branches are tested through their pull request, so that a push to one
-  # does not run everything twice.
+  # does not run everything twice. Renovate merges its branches without a pull
+  # request and waits for these checks.
   push:
-    branches: [main]
+    branches: [main, "renovate/**"]
   pull_request:
   # The release workflow runs these jobs before it publishes anything.
   workflow_call:
