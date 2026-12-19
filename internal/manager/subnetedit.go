@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"slices"
@@ -26,10 +27,30 @@ type SubnetInput struct {
 	ValidLifetime int64    `json:"validLifetime"`
 	// AdditionalClasses replaces evaluate-additional-classes; nil leaves it alone.
 	AdditionalClasses *[]string `json:"additionalClasses,omitempty"`
+	// PoolClasses does the same for single pools, by a pool of Pools. A pool that is
+	// not named keeps its list.
+	PoolClasses map[string][]string `json:"poolClasses,omitempty"`
 }
 
 // maxAdditionalClasses bounds the list of additional classes of a subnet.
 const maxAdditionalClasses = 32
+
+// poolKey names a pool in Kea's "first-last" form, whatever its notation.
+func poolKey(p kea.Pool) string { return p.First.String() + "-" + p.Last.String() }
+
+// rawPools returns the pool entries of a subnet by their key.
+func rawPools(raw map[string]any) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	list, _ := raw["pools"].([]any)
+	for _, item := range list {
+		if o, ok := item.(map[string]any); ok {
+			if p, err := kea.ParsePool(fmt.Sprint(o["pool"])); err == nil {
+				out[poolKey(p)] = o
+			}
+		}
+	}
+	return out
+}
 
 // canonicalPools parses, sorts and rewrites the pools to Kea's "first-last" form.
 func canonicalPools(texts []string, prefix netip.Prefix) ([]kea.Pool, []string) {
@@ -53,7 +74,7 @@ func canonicalPools(texts []string, prefix netip.Prefix) ([]kea.Pool, []string) 
 		case prefix.Bits() < 31 && (p.First == bounds.First || p.Last == bounds.Last):
 			problems = append(problems, fmt.Sprintf("pool %s contains the network or broadcast address", text))
 		default:
-			p.Text = p.First.String() + "-" + p.Last.String()
+			p.Text = poolKey(p)
 			pools = append(pools, p)
 		}
 	}
@@ -121,11 +142,13 @@ func (m *Manager) checkSubnet(ctx context.Context, id int64, in *SubnetInput) (*
 	}
 	classWarnings, classProblems := checkAdditionalClasses(subnet, classes, in)
 	problems = append(problems, classProblems...)
+	poolWarnings, poolProblems := checkPoolClasses(subnet, pools, classes, in)
+	problems = append(problems, poolProblems...)
 	if len(problems) > 0 {
 		return nil, nil, nil, &ValidationError{Problems: problems}
 	}
 
-	warnings := classWarnings
+	warnings := append(classWarnings, poolWarnings...)
 	if len(pools) == 0 {
 		warnings = append(warnings, "without a pool, only clients with a reservation get an address")
 	}
@@ -166,11 +189,43 @@ func checkAdditionalClasses(subnet *kea.Subnet, classes []kea.Class, in *SubnetI
 	if in.AdditionalClasses == nil {
 		return nil, nil
 	}
-	list := *in.AdditionalClasses
+	return checkClassList(*in.AdditionalClasses, classes, ownAfterEdit(subnet, in))
+}
+
+// checkPoolClasses checks the additional classes of the pools and names the pools
+// in PoolClasses the way Kea writes them. A list for a pool that does not exist is
+// refused, so that it cannot get lost unnoticed.
+func checkPoolClasses(subnet *kea.Subnet, pools []kea.Pool, classes []kea.Class, in *SubnetInput) (warnings, problems []string) {
+	own := ownAfterEdit(subnet, in)
+	byPool := make(map[string][]string, len(in.PoolClasses))
+	for _, text := range slices.Sorted(maps.Keys(in.PoolClasses)) {
+		key := ""
+		if p, err := kea.ParsePool(strings.TrimSpace(text)); err == nil {
+			key = poolKey(p)
+		}
+		if _, twice := byPool[key]; twice || !slices.ContainsFunc(pools, func(p kea.Pool) bool { return p.Text == key }) {
+			problems = append(problems, fmt.Sprintf("classes are given for %q, which is no pool of this subnet or is named twice", text))
+			continue
+		}
+		byPool[key] = in.PoolClasses[text]
+		w, p := checkClassList(byPool[key], classes, own)
+		for _, message := range w {
+			warnings = append(warnings, "pool "+key+": "+message)
+		}
+		for _, message := range p {
+			problems = append(problems, "pool "+key+": "+message)
+		}
+	}
+	in.PoolClasses = byPool
+	return warnings, problems
+}
+
+// checkClassList checks a list of additional classes; own holds the codes of the
+// options the subnet sets itself.
+func checkClassList(list []string, classes []kea.Class, own map[int64]bool) (warnings, problems []string) {
 	if len(list) > maxAdditionalClasses {
 		return nil, []string{fmt.Sprintf("at most %d additional classes", maxAdditionalClasses)}
 	}
-	own := ownAfterEdit(subnet, in)
 	seen := map[string]bool{}
 	for _, name := range list {
 		i := slices.IndexFunc(classes, func(c kea.Class) bool { return c.Name == name })
@@ -185,7 +240,7 @@ func checkAdditionalClasses(subnet *kea.Subnet, classes []kea.Class, in *SubnetI
 		seen[name] = true
 		c := classes[i]
 		if !c.Additional {
-			warnings = append(warnings, fmt.Sprintf("class %s is not marked as additional, so Kea evaluates it for every client already and here once more", name))
+			warnings = append(warnings, fmt.Sprintf("class %s does not support subnets and pools (Kea: additional class), so Kea evaluates it for every client already and here once more", name))
 		}
 		for _, o := range c.Options {
 			if own[o.Code] || own[kea.StandardCode(o.Name)] {
@@ -219,6 +274,25 @@ func ownAfterEdit(subnet *kea.Subnet, in *SubnetInput) map[int64]bool {
 // additionalChanged tells whether a subnet edit changes the additional classes.
 func additionalChanged(subnet *kea.Subnet, in *SubnetInput) bool {
 	return in.AdditionalClasses != nil && !slices.Equal(*in.AdditionalClasses, subnet.AdditionalClasses)
+}
+
+// listedClasses reads the additional classes of an entry under either name.
+func listedClasses(raw map[string]any) []string {
+	if raw["evaluate-additional-classes"] != nil {
+		return stringList(raw["evaluate-additional-classes"])
+	}
+	return stringList(raw["require-client-classes"])
+}
+
+// verifyPoolClasses checks that Kea took the classes of the pools.
+func verifyPoolClasses(raw map[string]any, want map[string][]string) error {
+	pools := rawPools(raw)
+	for key, classes := range want {
+		if got := listedClasses(pools[key]); !slices.Equal(got, classes) {
+			return fmt.Errorf("additional classes of pool %s are %v instead of %v", key, got, classes)
+		}
+	}
+	return nil
 }
 
 // setAdditionalClasses writes the list under its Kea 3.0 name and drops the old one.
@@ -272,23 +346,17 @@ func setSubnetOption(raw map[string]any, name string, values []string) {
 // lifetime are only touched when they change: the values shown can be inherited,
 // and saving them unchanged would pin them to the subnet.
 func applySubnet(raw map[string]any, subnet *kea.Subnet, pools []kea.Pool, in *SubnetInput) {
-	previous := map[string]any{}
-	if list, ok := raw["pools"].([]any); ok {
-		for _, item := range list {
-			if o, ok := item.(map[string]any); ok {
-				if p, err := kea.ParsePool(fmt.Sprint(o["pool"])); err == nil {
-					previous[p.First.String()+"-"+p.Last.String()] = o
-				}
-			}
-		}
-	}
+	previous := rawPools(raw)
 	list := make([]any, 0, len(pools))
 	for _, p := range pools {
-		if existing, ok := previous[p.Text]; ok {
-			list = append(list, existing)
-		} else {
-			list = append(list, map[string]any{"pool": p.Text})
+		entry, ok := previous[p.Text]
+		if !ok {
+			entry = map[string]any{"pool": p.Text}
 		}
+		if classes, ok := in.PoolClasses[p.Text]; ok && !slices.Equal(classes, listedClasses(entry)) {
+			setAdditionalClasses(entry, classes)
+		}
+		list = append(list, entry)
 	}
 	raw["pools"] = list
 
@@ -319,17 +387,7 @@ func prepareSubnetUpdate(raw map[string]any) {
 }
 
 func poolTexts(raw map[string]any) []string {
-	out := []string{}
-	list, _ := raw["pools"].([]any)
-	for _, item := range list {
-		if o, ok := item.(map[string]any); ok {
-			if p, err := kea.ParsePool(fmt.Sprint(o["pool"])); err == nil {
-				out = append(out, p.First.String()+"-"+p.Last.String())
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
+	return slices.Sorted(maps.Keys(rawPools(raw)))
 }
 
 // UpdateSubnet changes pools, gateway, DNS servers and lease lifetime of a subnet.
@@ -388,9 +446,12 @@ func (m *Manager) UpdateSubnet(ctx context.Context, user string, id int64, in Su
 			}
 			lifetimes := []lifetimeCheck{{"valid-lifetime", in.ValidLifetime, subnet.ValidLifetime == nil || *subnet.ValidLifetime != in.ValidLifetime}}
 			if additionalChanged(subnet, &in) {
-				if got := stringList(raw["evaluate-additional-classes"]); !slices.Equal(got, *in.AdditionalClasses) {
+				if got := listedClasses(raw); !slices.Equal(got, *in.AdditionalClasses) {
 					return fmt.Errorf("additional classes are %v instead of %v", got, *in.AdditionalClasses)
 				}
+			}
+			if err := verifyPoolClasses(raw, in.PoolClasses); err != nil {
+				return err
 			}
 			return verifySubnet(ctx, k, raw, id, kept, checks, lifetimes)
 		},

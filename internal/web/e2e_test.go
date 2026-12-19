@@ -1393,6 +1393,12 @@ func TestSubnetOwnOptionByCode(t *testing.T) {
 // An additional class tests a class reservations assign, and the subnet lists it.
 func TestAdditionalClassForASubnet(t *testing.T) {
 	b := start(t)
+	// without an additional class the dialog says how to get one
+	b.open("subnets", "Network")
+	b.exec(`document.querySelector('.subnet-edit:not(.global-edit)').click()`)
+	b.poll(`document.querySelector('dialog .no-classes a') !== null`)
+	b.exec(`document.querySelector('dialog .no-classes a').click()`)
+	b.poll(`!document.querySelector('dialog').open`)
 	b.open("classes", "Client classes")
 	b.poll(`[...document.querySelectorAll('button')].some(b => b.textContent === 'New class' && !b.hidden)`)
 	b.exec(`[...document.querySelectorAll('button')].find(b => b.textContent === 'New class').click()`)
@@ -1408,24 +1414,82 @@ func TestAdditionalClassForASubnet(t *testing.T) {
 		`document.querySelector('dialog form').requestSubmit()`)
 	b.poll(`document.querySelector('dialog h2')?.textContent === 'Change succeeded'`)
 	b.exec(`[...document.querySelectorAll('dialog button')].find(b => b.textContent === 'Close').click()`)
-	b.poll(`document.querySelector('tbody').innerText.includes('additional')`)
+	b.poll(`document.querySelector('tbody').innerText.includes('supports subnets and pools')`)
 
 	b.open("subnets", "Network")
 	b.exec(`document.querySelector('.subnet-edit:not(.global-edit)').click()`)
-	b.poll(`document.querySelector('dialog input[data-name="lan-dns"]') !== null`)
-	if b.text(`String(document.querySelector('dialog input[data-name="direct-dns"]') === null)`) != "true" {
+	b.poll(`document.querySelector('dialog .field > .class-list input[data-name="lan-dns"]') !== null`)
+	if b.text(`String(document.querySelector('dialog .field > .class-list input[data-name="direct-dns"]') === null)`) != "true" {
 		t.Error("a class that is not additional is offered")
 	}
-	b.exec(`document.querySelector('dialog input[data-name="lan-dns"]').click(); document.querySelector('dialog form').requestSubmit()`)
+	b.exec(`document.querySelector('dialog .field > .class-list input[data-name="lan-dns"]').click(); document.querySelector('dialog form').requestSubmit()`)
 	b.poll(`document.querySelector('dialog h2')?.textContent === 'Change succeeded'`)
 	b.exec(`[...document.querySelectorAll('dialog button')].find(b => b.textContent === 'Close').click()`)
-	b.poll(`document.body.innerText.includes('Additional classes')`)
+	b.poll(`[...document.querySelectorAll('dt')].some(d => d.textContent === 'Classes')`)
 	if got := b.text(`[...document.querySelectorAll('dd')].find(d => d.previousSibling.textContent === 'DNS').innerText`); !strings.Contains(got, "class lan-dns") {
 		t.Errorf("DNS %q", got)
 	}
 	raw := b.fake.Config["subnet4"].([]any)[0].(map[string]any)
 	if got := fmt.Sprint(raw["evaluate-additional-classes"]); got != "[lan-dns]" {
 		t.Errorf("subnet %v", raw)
+	}
+}
+
+// The network boot settings of one device, and the same as a class for a pool.
+func TestNetworkBoot(t *testing.T) {
+	b := start(t)
+	b.fake.Lock()
+	b.fake.Hosts[0]["next-server"], b.fake.Hosts[0]["boot-file-name"] = "192.0.2.5", "pxelinux.0"
+	b.fake.Unlock()
+	input := func(label string) string {
+		return `[...document.querySelectorAll('dialog label')].find(l => l.firstChild.textContent.startsWith('` + label + `')).querySelector('input, select')`
+	}
+	button := func(text string) string {
+		return `[...document.querySelectorAll('button')].find(b => b.textContent === '` + text + `' && !b.hidden)`
+	}
+	saved := func() {
+		t.Helper()
+		b.poll(`document.querySelector('dialog h2')?.textContent === 'Change succeeded'`)
+		b.exec(button("Close") + `.click()`)
+	}
+	b.open("reservations", "Reservations")
+	if got := b.text(`[...document.querySelectorAll('tbody .tag')].find(x => x.textContent === 'PXE')?.title`); got != "next-server=192.0.2.5\nboot-file-name=pxelinux.0" {
+		t.Errorf("tag %q", got)
+	}
+	b.exec(button("Edit") + `.click()`)
+	b.poll(`document.querySelector('dialog details.boot-fields')?.open === true`)
+	b.exec(input("Boot file") + `.value = 'grubx64.efi'; document.querySelector('dialog form').requestSubmit()`)
+	// the address of the reservation may need a confirmation first
+	b.poll(`document.querySelector('dialog h2')?.textContent !== 'Edit reservation'`)
+	b.exec(button("Apply anyway") + `?.click()`)
+	saved()
+	b.fake.Lock()
+	if h := b.fake.Hosts[0]; h["boot-file-name"] != "grubx64.efi" || h["next-server"] != "192.0.2.5" {
+		t.Errorf("reservation %v", h)
+	}
+	b.fake.Unlock()
+
+	b.open("classes", "Client classes")
+	b.poll(button("New class") + ` !== undefined`)
+	b.exec(button("New class") + `.click()`)
+	b.poll(`document.querySelector('dialog form') !== null`)
+	b.exec(`const preset = ` + input("Fill in the test") + `; preset.value = [...preset.options].find(o => o.textContent.includes('BIOS')).value; preset.dispatchEvent(new Event('change'));` +
+		input("Name") + `.value = 'pxe-bios';` + input("TFTP server") + `.value = '192.0.2.5';` + input("Boot file") + `.value = 'pxelinux.0';` +
+		`document.querySelector('dialog label.check input').checked = true; document.querySelector('dialog form').requestSubmit()`)
+	saved()
+	b.poll(`document.querySelector('tbody').innerText.includes('option[93].hex == 0x0000')`)
+
+	b.open("subnets", "Network")
+	b.exec(`document.querySelector('.subnet-edit:not(.global-edit)').click()`)
+	b.poll(`document.querySelector('dialog .pool-row input[data-name="pxe-bios"]') !== null`)
+	b.exec(`document.querySelector('dialog .pool-row input[data-name="pxe-bios"]').click(); document.querySelector('dialog form').requestSubmit()`)
+	saved()
+	b.poll(`document.querySelector('.pool-classes')?.innerText.includes('pxe-bios')`)
+	b.fake.Lock()
+	defer b.fake.Unlock()
+	pool := b.fake.Config["subnet4"].([]any)[0].(map[string]any)["pools"].([]any)[0].(map[string]any)
+	if got := fmt.Sprint(pool["evaluate-additional-classes"]); got != "[pxe-bios]" {
+		t.Errorf("pool %v", pool)
 	}
 }
 

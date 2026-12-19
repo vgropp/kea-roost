@@ -24,7 +24,9 @@ type ClassView struct {
 	Additional   bool                `json:"additional"`
 	Options      []ReservationOption `json:"options"`
 	Reservations int                 `json:"reservations"`
-	// Subnets are the IDs of the subnets that list the class as additional.
+	Boot         kea.Boot            `json:"boot"`
+	// Subnets are the IDs of the subnets that list the class as additional, for
+	// themselves or for one of their pools.
 	Subnets []int64 `json:"subnets"`
 }
 
@@ -43,6 +45,8 @@ type ClassInput struct {
 	// Nil keeps what the class has, so that a request with only options leaves both.
 	Test       *string `json:"test"`
 	Additional *bool   `json:"additional"`
+	// Boot is what matching clients boot from the network with; nil keeps it.
+	Boot *kea.Boot `json:"boot"`
 }
 
 // fill sets what the request leaves out from the existing entry, or from the
@@ -55,6 +59,10 @@ func (in *ClassInput) fill(entry map[string]any) {
 	if in.Additional == nil {
 		additional := entry["only-in-additional-list"] == true || entry["only-if-required"] == true
 		in.Additional = &additional
+	}
+	if in.Boot == nil {
+		boot := kea.BootOf(entry)
+		in.Boot = &boot
 	}
 }
 
@@ -86,7 +94,7 @@ func (m *Manager) Classes(ctx context.Context) (*ClassList, error) {
 	}
 	list := &ClassList{Classes: []ClassView{}, Editable: slices.Contains(commands, "class-update")}
 	for _, c := range classes {
-		v := ClassView{Name: c.Name, Test: c.Test, Additional: c.Additional, Options: []ReservationOption{}, Subnets: subnetsListing(subnets, c.Name)}
+		v := ClassView{Name: c.Name, Test: c.Test, Additional: c.Additional, Boot: c.Boot, Options: []ReservationOption{}, Subnets: subnetsListing(subnets, c.Name)}
 		for _, o := range c.Options {
 			v.Options = append(v.Options, ReservationOption{Name: o.Name, Code: o.Code, Data: o.Data})
 		}
@@ -100,21 +108,23 @@ func (m *Manager) Classes(ctx context.Context) (*ClassList, error) {
 	return list, nil
 }
 
-// subnetsListing returns the subnets that list a class as additional.
+// subnetsListing returns the subnets that list a class as additional, themselves
+// or in a pool.
 func subnetsListing(subnets []kea.Subnet, name string) []int64 {
 	out := []int64{}
 	for _, s := range subnets {
-		if slices.Contains(s.AdditionalClasses, name) {
+		if slices.Contains(s.AdditionalClasses, name) || slices.ContainsFunc(s.Pools, func(p kea.Pool) bool { return slices.Contains(p.AdditionalClasses, name) }) {
 			out = append(out, s.ID)
 		}
 	}
 	return out
 }
 
+// checkClass validates a class. It needs fill first, which sets every pointer.
 func checkClass(in *ClassInput) []string {
-	var problems []string
-	if len(in.Options) == 0 {
-		problems = append(problems, "a class needs at least one option")
+	problems := checkBoot(in.Boot)
+	if len(in.Options) == 0 && *in.Boot == (kea.Boot{}) {
+		problems = append(problems, "a class needs at least one option or network boot setting")
 	}
 	for _, o := range in.Options {
 		if strings.TrimSpace(o.Name) == "" && o.Code == 0 {
@@ -131,7 +141,7 @@ func checkClass(in *ClassInput) []string {
 	return problems
 }
 
-// classEntry builds the option list, test and flag of a class and keeps settings
+// classEntry builds the option list, boot fields, test and flag of a class and keeps settings
 // the form does not show, such as csv-format. The flag is written under its Kea
 // 3.0 name; the old one is dropped.
 func classEntry(entry map[string]any, in *ClassInput) {
@@ -143,6 +153,7 @@ func classEntry(entry map[string]any, in *ClassInput) {
 		}
 	}
 	entry["option-data"] = mergeOptions(known, in.Options)
+	in.Boot.Put(entry)
 	if *in.Test != "" {
 		entry["test"] = *in.Test
 	} else {
@@ -211,7 +222,7 @@ func verifyClass(ctx context.Context, k *kea.Client, in *ClassInput) error {
 	if additional != *in.Additional {
 		return fmt.Errorf("only-in-additional-list is %v instead of %v", additional, *in.Additional)
 	}
-	return nil
+	return verifyBoot(entry, in.Boot)
 }
 
 // UpdateClass changes the options of a class. class-update overwrites the whole
@@ -288,7 +299,7 @@ func (m *Manager) DeleteClass(ctx context.Context, user, name string) (*Result, 
 		return nil, err
 	}
 	if n := countListings(doc, name); n > 0 {
-		problems = append(problems, fmt.Sprintf("class %s is listed as additional class by %d pools, subnets or shared networks", name, n))
+		problems = append(problems, fmt.Sprintf("class %s is used by %d pools, subnets or shared networks", name, n))
 	}
 	if len(problems) > 0 {
 		return nil, &ValidationError{Problems: problems}

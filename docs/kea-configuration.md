@@ -82,8 +82,12 @@ another option space, such as vendor options, cannot be edited here.
 ## Client classes
 
 Classes are edited on the Client classes page: their options, their `test` and
-whether they are additional. Kea checks the test when it is saved. A test may only
-name classes listed above it.
+whether they support subnets and pools. Kea checks the test when it is saved. A
+test may only name classes listed above it.
+
+Kea calls a class that supports subnets and pools an *additional class*. It no
+longer applies by itself where its test matches, only in the subnets and pools that
+tick it. Reservations can use every class, additional or not.
 
 Options win from weak to strong: global, class, shared network, subnet, pool,
 reservation. So a class beats the global value, but not a value the subnet sets
@@ -93,8 +97,8 @@ itself. Two ways to give most clients one set of DNS servers and a few others an
   other ones in a class such as `direct-dns`. Reservations only get the class, the
   subnet sets no DNS servers.
 - **Per subnet:** a class `lan-dns` with the test `not member('direct-dns')` and the usual
-  DNS servers, marked as additional. The subnet lists it under *Additional classes* in
-  its edit form and sets no DNS servers itself.
+  DNS servers, with *Supports subnets and pools* ticked. The subnet ticks it under *Classes for the
+  whole subnet* in its edit form and sets no DNS servers itself.
 
   ```json
   { "name": "lan-dns", "test": "not member('direct-dns')",
@@ -110,7 +114,44 @@ Kea 3.0 renamed `only-if-required` to `only-in-additional-list` and
 `require-client-classes` to `evaluate-additional-classes`. Kea Roost reads both and
 writes the new names. The edit form of a subnet warns when the subnet sets an option
 itself that one of its additional classes sets as well, because the subnet would win.
-A class that a reservation or subnet still uses cannot be deleted.
+A class that a reservation, subnet or pool still uses cannot be deleted.
+
+Additional classes can also be chosen for a single pool, under that pool in the edit
+form of the subnet. The form only shows classes with *Supports subnets and pools*
+ticked.
+
+## Network boot (PXE)
+
+A client that boots from the network needs the TFTP server (`next-server`) and the
+boot file (`boot-file-name`). Both are under *Network boot (PXE)* in two places:
+
+- **One device:** in its reservation, also when it is created from a lease or device.
+- **Several devices:** in a client class, which needs no DHCP option then.
+
+A class reaches its clients in one of these ways:
+
+| Clients | Class | Assign it |
+|---|---|---|
+| chosen devices | no test | in each reservation |
+| every device of a kind, such as UEFI | a test | nowhere, it applies by itself |
+| a subnet or pool | *Supports subnets and pools* ticked, with or without a test | in the edit form of the subnet |
+
+*Fill in the test above for*, under *Network boot (PXE)* in the class dialog, writes
+the test for PXE clients in general, BIOS, UEFI or iPXE. A class assigned by a reservation applies without looking at its test.
+To give chosen devices a boot file by architecture, assign them a class such as `pxe`,
+and list additional classes such as `pxe-uefi` in the subnet, with the test
+`member('pxe') and option[93].hex == 0x0007`.
+
+These are fields of the DHCP answer, not options, and Kea orders them differently, from
+weak to strong: global, shared network, subnet, class, reservation. So a class beats the
+subnet here. If several classes apply, the first one that sets a field wins. New classes
+are added at the end of the list, so create the class for iPXE before the one for PXE
+clients in general, or iPXE loads itself again and again. The details of a client show
+the values that win and where they come from.
+
+Kea Roost reads the fields of subnets, shared networks and the global level, but does
+not edit them. A few clients look only at the options `tftp-server-name` and
+`boot-file-name` (66 and 67); add those as DHCP options of the same class or reservation.
 
 ## kea-dhcp6
 

@@ -82,6 +82,8 @@ type ReservationInput struct {
 	Options        []ReservationOption `json:"options"`
 	Classes        []string            `json:"classes"`
 	Comment        string              `json:"comment"`
+	// Boot is what the client boots from the network with; nil keeps it.
+	Boot *kea.Boot `json:"boot"`
 	// NewIdentifierType and NewIdentifier change who the reservation belongs to.
 	NewIdentifierType string `json:"newIdentifierType"`
 	NewIdentifier     string `json:"newIdentifier"`
@@ -148,6 +150,8 @@ func checkReservation(in *ReservationInput, subnets []kea.Subnet, hosts []kea.Ho
 			problems = append(problems, "DHCP option without a name")
 		}
 	}
+
+	problems = append(problems, checkBoot(in.Boot)...)
 
 	in.IPAddress = strings.TrimSpace(in.IPAddress)
 	var ip netip.Addr
@@ -266,6 +270,10 @@ func (in *ReservationInput) apply(h kea.Host) {
 		} else {
 			delete(h, "client-classes")
 		}
+	}
+
+	if in.Boot != nil {
+		in.Boot.Put(h)
 	}
 
 	userContext, _ := h["user-context"].(map[string]any)
@@ -677,7 +685,7 @@ func verifyHost(ctx context.Context, k *kea.Client, in *ReservationInput) error 
 	if h.IP() != in.IPAddress || !strings.EqualFold(h.Hostname(), in.Hostname) {
 		return fmt.Errorf("reservation is %s / %q instead of %s / %q", h.IP(), h.Hostname(), in.IPAddress, in.Hostname)
 	}
-	return nil
+	return verifyBoot(h, in.Boot)
 }
 
 // CreateReservation adds a reservation.
