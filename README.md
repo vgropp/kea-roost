@@ -30,8 +30,8 @@ lease into a static DHCP reservation in two clicks.
 - **Leases and reservations:** search, filters, MAC vendors, change the MAC, classes and DHCP
   options, and a reservation from a lease in two clicks.
 - **[Network boot (PXE)](docs/kea-configuration.md#network-boot-pxe):** TFTP server and boot
-  file of a single reservation, or of a class for BIOS, UEFI or iPXE clients that
-  reservations, subnets and pools share.
+  file of a single reservation, of a whole subnet, or of a class for BIOS, UEFI or iPXE
+  clients that reservations, subnets and pools share.
 - **Client classes, subnets and global options:** edit classes with their tests,
   pools, gateway, DNS servers, lease lifetime, the additional classes of a subnet or pool and
   the options for all clients. See [Kea configuration](docs/kea-configuration.md#client-classes).

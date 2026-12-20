@@ -445,6 +445,10 @@ type SubnetView struct {
 	// AdditionalClasses are the classes the subnet has Kea evaluate after the
 	// reservation lookup, with what they set.
 	AdditionalClasses []AdditionalClassView `json:"additionalClasses"`
+	// Boot is what the subnet itself sets, InheritedBoot what applies to the fields
+	// it leaves empty.
+	Boot          kea.Boot `json:"boot"`
+	InheritedBoot kea.Boot `json:"inheritedBoot"`
 }
 
 // AdditionalClassView is an additional class of a subnet or pool.
@@ -549,6 +553,8 @@ func subnetViews(subnets []kea.Subnet, stats map[string]int64, hosts []kea.Host,
 			Pools:         make([]PoolView, 0, len(s.Pools)),
 			ValidLifetime: s.ValidLifetime,
 			Options:       s.Options,
+			Boot:          s.Boot,
+			InheritedBoot: s.InheritedBoot,
 			Total:         stat(stats, "subnet[%d].total-addresses", s.ID),
 			Assigned:      stat(stats, "subnet[%d].assigned-addresses", s.ID),
 			Declined:      stat(stats, "subnet[%d].declined-addresses", s.ID),

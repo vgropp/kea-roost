@@ -51,6 +51,10 @@ type Subnet struct {
 	// AdditionalClasses are the classes the subnet itself has Kea evaluate after
 	// the reservation lookup (evaluate-additional-classes).
 	AdditionalClasses []string `json:"additionalClasses"`
+	// Boot is what the subnet itself sets, InheritedBoot what applies to the fields
+	// it leaves empty.
+	Boot          Boot `json:"boot"`
+	InheritedBoot Boot `json:"inheritedBoot"`
 }
 
 // option returns the values of a comma separated option, or nil.
@@ -418,6 +422,8 @@ func buildSubnet(raw rawSubnet, network string, global, shared rawScope) (Subnet
 		Subnet:            raw.Subnet,
 		Prefix:            prefix.Masked(),
 		SharedNetwork:     network,
+		Boot:              raw.boot(),
+		InheritedBoot:     shared.boot().or(global.boot()),
 		Pools:             []Pool{},
 		Options:           mergeSourced("dhcp4", subnetLevels, global.OptionData, shared.OptionData, raw.OptionData),
 		ValidLifetime:     firstSet(raw.ValidLifetime, shared.ValidLifetime, global.ValidLifetime),

@@ -38,6 +38,8 @@ func showcase(b *browser) {
 	b.fake.Lock()
 	defer b.fake.Unlock()
 	b.fake.Hosts, b.fake.Leases = nil, nil
+	subnet := b.fake.Config["subnet4"].([]any)[0].(map[string]any)
+	subnet["next-server"], subnet["boot-file-name"] = "192.0.2.5", "netboot.xyz.efi"
 	for i, d := range devices {
 		if d.reserved {
 			host := map[string]any{"subnet-id": 0, "hw-address": d.mac, "ip-address": d.ip, "hostname": d.name}

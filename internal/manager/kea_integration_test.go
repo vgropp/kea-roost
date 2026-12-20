@@ -720,6 +720,50 @@ func TestRealKeaAdditionalClasses(t *testing.T) {
 	}
 }
 
+func TestRealKeaSubnetBoot(t *testing.T) {
+	s := startKea(t, "")
+	ctx := context.Background()
+	in := SubnetInput{Pools: []string{"192.0.2.100-192.0.2.199"}, Gateways: []string{"192.0.2.1"}, ValidLifetime: 7200}
+	for _, want := range []kea.Boot{
+		{NextServer: "192.0.2.6", BootFileName: "netboot.efi", ServerHostname: "tftp"},
+		{BootFileName: "other.efi"},
+		{},
+	} {
+		in.Boot = &want
+		s.ok(s.mgr.UpdateSubnet(ctx, "test", 1, in))
+		s.restart()
+		list, err := s.mgr.Subnets(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := list.Subnets[0].Boot; got != want {
+			t.Errorf("after the restart %+v, want %+v", got, want)
+		}
+	}
+}
+
+// A class may build on one above it, such as everything that is not BIOS.
+func TestRealKeaBootClassesByFirmware(t *testing.T) {
+	s := startKea(t, "")
+	ctx := context.Background()
+	create := func(name, test, file string) (*Result, error) {
+		return s.mgr.CreateClass(ctx, "test", ClassInput{Name: name, Test: &test, Boot: &kea.Boot{NextServer: "192.0.2.6", BootFileName: file}})
+	}
+	if res, err := create("uefi", "not member('bios')", "netboot.efi"); err != nil || res.Status != StatusFailed {
+		t.Errorf("a class that names a missing one: %+v %v", res, err)
+	}
+	s.ok(create("bios", "option[93].hex == 0x0000", "netboot.kpxe"))
+	s.ok(create("uefi", "not member('bios')", "netboot.efi"))
+	s.restart()
+	list, err := s.mgr.Classes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(list.Classes); n != 3 || list.Classes[1].Name != "bios" || list.Classes[2].Boot.BootFileName != "netboot.efi" {
+		t.Errorf("classes %+v", list.Classes)
+	}
+}
+
 func TestRealKeaNetworkBoot(t *testing.T) {
 	s := startKea(t, "")
 	ctx := context.Background()

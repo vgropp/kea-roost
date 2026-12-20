@@ -1,6 +1,9 @@
 package kea
 
-import "encoding/json"
+import (
+	"cmp"
+	"encoding/json"
+)
 
 // Boot holds the fixed fields of a DHCPv4 answer that a client boots from the
 // network with. They are no DHCP options, and a class wins over a subnet here.
@@ -24,6 +27,15 @@ func (r rawBoot) boot() Boot {
 		r.NextServer = ""
 	}
 	return Boot(r)
+}
+
+// or fills the fields b leaves empty from a weaker level.
+func (b Boot) or(weaker Boot) Boot {
+	return Boot{
+		NextServer:     cmp.Or(b.NextServer, weaker.NextServer),
+		ServerHostname: cmp.Or(b.ServerHostname, weaker.ServerHostname),
+		BootFileName:   cmp.Or(b.BootFileName, weaker.BootFileName),
+	}
 }
 
 // BootOf reads the boot fields of a reservation or class entry.
