@@ -30,6 +30,9 @@ type SubnetInput struct {
 	// PoolClasses does the same for single pools, by a pool of Pools. A pool that is
 	// not named keeps its list.
 	PoolClasses map[string][]string `json:"poolClasses,omitempty"`
+	// Boot replaces the network boot fields the subnet itself sets; nil leaves them
+	// alone, and an empty field inherits again.
+	Boot *kea.Boot `json:"boot,omitempty"`
 }
 
 // maxAdditionalClasses bounds the list of additional classes of a subnet.
@@ -140,6 +143,7 @@ func (m *Manager) checkSubnet(ctx context.Context, id int64, in *SubnetInput) (*
 	if in.ValidLifetime <= 0 || in.ValidLifetime > maxLifetime {
 		problems = append(problems, fmt.Sprintf("lease lifetime must be between 1 and %d seconds", int64(maxLifetime)))
 	}
+	problems = append(problems, checkBoot(in.Boot)...)
 	classWarnings, classProblems := checkAdditionalClasses(subnet, classes, in)
 	problems = append(problems, classProblems...)
 	poolWarnings, poolProblems := checkPoolClasses(subnet, pools, classes, in)
@@ -276,6 +280,11 @@ func additionalChanged(subnet *kea.Subnet, in *SubnetInput) bool {
 	return in.AdditionalClasses != nil && !slices.Equal(*in.AdditionalClasses, subnet.AdditionalClasses)
 }
 
+// bootChanged tells whether a subnet edit changes the network boot fields.
+func bootChanged(subnet *kea.Subnet, in *SubnetInput) bool {
+	return in.Boot != nil && *in.Boot != subnet.Boot
+}
+
 // listedClasses reads the additional classes of an entry under either name.
 func listedClasses(raw map[string]any) []string {
 	if raw["evaluate-additional-classes"] != nil {
@@ -372,6 +381,9 @@ func applySubnet(raw map[string]any, subnet *kea.Subnet, pools []kea.Pool, in *S
 	if additionalChanged(subnet, in) {
 		setAdditionalClasses(raw, *in.AdditionalClasses)
 	}
+	if bootChanged(subnet, in) {
+		in.Boot.Put(raw)
+	}
 
 	prepareSubnetUpdate(raw)
 }
@@ -390,7 +402,8 @@ func poolTexts(raw map[string]any) []string {
 	return slices.Sorted(maps.Keys(rawPools(raw)))
 }
 
-// UpdateSubnet changes pools, gateway, DNS servers and lease lifetime of a subnet.
+// UpdateSubnet changes the pools, gateway, DNS servers, lease lifetime, additional
+// classes and network boot fields of a subnet.
 func (m *Manager) UpdateSubnet(ctx context.Context, user string, id int64, in SubnetInput) (*Result, error) {
 	ctx, cancel := detached(ctx)
 	defer cancel()
@@ -448,6 +461,11 @@ func (m *Manager) UpdateSubnet(ctx context.Context, user string, id int64, in Su
 			if additionalChanged(subnet, &in) {
 				if got := listedClasses(raw); !slices.Equal(got, *in.AdditionalClasses) {
 					return fmt.Errorf("additional classes are %v instead of %v", got, *in.AdditionalClasses)
+				}
+			}
+			if bootChanged(subnet, &in) {
+				if err := verifyBoot(raw, in.Boot); err != nil {
+					return err
 				}
 			}
 			if err := verifyPoolClasses(raw, in.PoolClasses); err != nil {

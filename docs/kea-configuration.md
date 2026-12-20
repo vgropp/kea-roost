@@ -123,10 +123,12 @@ ticked.
 ## Network boot (PXE)
 
 A client that boots from the network needs the TFTP server (`next-server`) and the
-boot file (`boot-file-name`). Both are under *Network boot (PXE)* in two places:
+boot file (`boot-file-name`). Both are under *Network boot (PXE)* in three places:
 
 - **One device:** in its reservation, also when it is created from a lease or device.
 - **Several devices:** in a client class, which needs no DHCP option then.
+- **A whole subnet:** in the edit form of the subnet, for every client that no class or
+  reservation gives something else.
 
 A class reaches its clients in one of these ways:
 
@@ -142,6 +144,22 @@ To give chosen devices a boot file by architecture, assign them a class such as 
 and list additional classes such as `pxe-uefi` in the subnet, with the test
 `member('pxe') and option[93].hex == 0x0007`.
 
+To serve BIOS and UEFI clients in the whole network, create two classes in this order,
+both without *Supports subnets and pools*. The second one names the first, so Kea
+refuses it as long as `bios` does not exist:
+
+```json
+"client-classes": [
+  { "name": "bios", "test": "option[93].hex == 0x0000",
+    "next-server": "192.0.2.5", "boot-file-name": "netboot.xyz.kpxe" },
+  { "name": "uefi", "test": "not member('bios')",
+    "next-server": "192.0.2.5", "boot-file-name": "netboot.xyz.efi" }
+]
+```
+
+`uefi` then applies to every other client, also to ARM64, which needs a boot file of
+its own.
+
 These are fields of the DHCP answer, not options, and Kea orders them differently, from
 weak to strong: global, shared network, subnet, class, reservation. So a class beats the
 subnet here. If several classes apply, the first one that sets a field wins. New classes
@@ -149,8 +167,10 @@ are added at the end of the list, so create the class for iPXE before the one fo
 clients in general, or iPXE loads itself again and again. The details of a client show
 the values that win and where they come from.
 
-Kea Roost reads the fields of subnets, shared networks and the global level, but does
-not edit them. A few clients look only at the options `tftp-server-name` and
+The Network page shows the fields of a subnet and marks those it inherits from its shared
+network or the global level. Kea Roost does not edit them on these two levels. In the edit
+form, an inherited value is a hint in the empty field, and clearing a field lets the
+subnet inherit again. A few clients look only at the options `tftp-server-name` and
 `boot-file-name` (66 and 67); add those as DHCP options of the same class or reservation.
 
 ## kea-dhcp6

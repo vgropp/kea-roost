@@ -1513,11 +1513,30 @@ func TestNetworkBoot(t *testing.T) {
 	b.exec(`document.querySelector('dialog .pool-row input[data-name="pxe-bios"]').click(); document.querySelector('dialog form').requestSubmit()`)
 	saved()
 	b.poll(`document.querySelector('.pool-classes')?.innerText.includes('pxe-bios')`)
+
+	// the same fields for the whole subnet, next to an inherited one
+	b.fake.Lock()
+	b.fake.Config["next-server"] = "192.0.2.9"
+	b.fake.Unlock()
+	b.do(chromedp.Reload())
+	row := `[...document.querySelectorAll('dl.kv dt')].find(x => x.textContent === 'Network boot')?.nextElementSibling.innerText`
+	b.poll(row + `?.includes('next-server=192.0.2.9 inherited')`)
+	b.exec(`document.querySelector('.subnet-edit:not(.global-edit)').click()`)
+	b.poll(`document.querySelector('dialog details.boot-fields')?.open === true`)
+	if got := b.text(input("TFTP server") + `.value + '|' + ` + input("TFTP server") + `.placeholder`); got != "|inherited: 192.0.2.9" {
+		t.Errorf("TFTP server field %q", got)
+	}
+	b.exec(input("Boot file") + `.value = 'netboot.efi'; document.querySelector('dialog form').requestSubmit()`)
+	saved()
+	b.poll(row + `?.includes('boot-file-name=netboot.efi')`)
 	b.fake.Lock()
 	defer b.fake.Unlock()
 	pool := b.fake.Config["subnet4"].([]any)[0].(map[string]any)["pools"].([]any)[0].(map[string]any)
 	if got := fmt.Sprint(pool["evaluate-additional-classes"]); got != "[pxe-bios]" {
 		t.Errorf("pool %v", pool)
+	}
+	if subnet := b.fake.Config["subnet4"].([]any)[0].(map[string]any); subnet["boot-file-name"] != "netboot.efi" || subnet["next-server"] != nil {
+		t.Errorf("subnet %v", subnet)
 	}
 }
 

@@ -570,14 +570,16 @@ function bootTag(b) {
   return texts.length ? h('span', { class: 'tag', title: texts.join('\n') }, 'PXE') : null;
 }
 
-// bootFields edits the boot settings of a reservation or class; extra is shown
-// below them.
-function bootFields(b, ...extra) {
-  const server = h('input', { class: 'mono-input', value: b?.nextServer || '', placeholder: '192.0.2.5' });
-  const file = h('input', { class: 'mono-input', value: b?.bootFileName || '', placeholder: 'pxelinux.0' });
-  const name = h('input', { class: 'mono-input', value: b?.serverHostname || '', placeholder: 'rarely needed' });
+// bootFields edits the boot settings of a reservation, class or subnet; extra is
+// shown below them. Inherited values are placeholders: an empty field falls back to
+// them.
+function bootFields(b, inherited, ...extra) {
+  const input = (key, example) => h('input', { class: 'mono-input', value: b?.[key] || '', placeholder: inherited?.[key] ? `inherited: ${inherited[key]}` : example });
+  const server = input('nextServer', '192.0.2.5');
+  const file = input('bootFileName', 'pxelinux.0');
+  const name = input('serverHostname', 'rarely needed');
   return {
-    el: h('details', { class: 'boot-fields', open: bootTexts(b).length > 0 }, h('summary', {}, 'Network boot (PXE)'),
+    el: h('details', { class: 'boot-fields', open: bootTexts(b).length + bootTexts(inherited).length > 0 }, h('summary', {}, 'Network boot (PXE)'),
       h('div', { class: 'field-row' }, field('TFTP server (next-server)', server), field('Boot file (boot-file-name)', file)),
       field('Server name (server-hostname)', name), extra),
     read: () => ({ nextServer: server.value.trim(), bootFileName: file.value.trim(), serverHostname: name.value.trim() }),
@@ -1366,7 +1368,7 @@ function classDialog(existing, reload) {
   showPreset();
   test.addEventListener('input', showPreset);
   preset.addEventListener('change', () => { if (preset.value) test.value = preset.value; });
-  const boot = bootFields(existing?.boot, field('Fill in the test above for', preset),
+  const boot = bootFields(existing?.boot, null, field('Fill in the test above for', preset),
     h('p', { class: 'muted' }, 'With a test, the class applies to every client that matches. For chosen devices, leave the test empty and tick the class in their reservations.'));
   const error = h('div');
   const save = h('button', { class: 'primary', type: 'submit' }, existing ? 'Save' : 'Create');
@@ -1531,6 +1533,8 @@ async function subnetDialog(s, reload, v6 = false) {
   const preferred = h('input', { class: 'mono-input', type: 'number', min: '1', value: s.preferredLifetime ?? '' });
   const pdPools = h('div', {});
   (s.pdPools || []).forEach(p => pdPoolRow(pdPools, p));
+  const boot = bootFields(s.boot, s.inheritedBoot,
+    h('p', { class: 'muted' }, 'For every client of the subnet. A client class or reservation that sets the same field wins.'));
   const error = h('div');
   const save = h('button', { class: 'primary', type: 'submit' }, 'Save');
   const show = list => error.replaceChildren(h('div', { class: 'notes' }, list.map(p => h('div', { class: 'note crit' }, p))));
@@ -1544,6 +1548,7 @@ async function subnetDialog(s, reload, v6 = false) {
     } : {
       ...common,
       gateways: splitList(gateways.value),
+      boot: boot.read(),
       ...(known ? { additionalClasses: additional.read(), poolClasses: Object.fromEntries(rows.map(p => [p.pool, p.classes])) } : {}),
     };
   };
@@ -1584,12 +1589,21 @@ async function subnetDialog(s, reload, v6 = false) {
     additional.el ? h('div', { class: 'field' }, h('label', {}, 'Classes for the whole subnet (Kea: additional classes)'), additional.el) : null,
     known && !additional.el ? h('p', { class: 'muted no-classes' }, 'To choose a class here, such as for network boot, first tick "Supports subnets and pools" in the class, on the ',
       h('a', { href: '#/classes', onclick: closeDialog }, 'Classes page'), '.') : null,
+    v6 ? null : boot.el,
     error,
     h('div', { class: 'dialog-actions' }, h('button', { type: 'button', onclick: closeDialog }, 'Cancel'), save));
   showDialog(form);
 }
 
+// bootSetting lists the network boot fields of a subnet and marks inherited ones.
+function bootSetting(s) {
+  const own = bootTexts(s.boot);
+  return bootTexts({ ...s.inheritedBoot, ...s.boot }).map(text => h('div', { class: 'mono' }, text, own.includes(text) ? null
+    : [' ', h('span', { class: 'tag', title: 'Not set in the subnet, inherited from the shared network or global level' }, 'inherited')]));
+}
+
 function subnetCard(s, editable, reload) {
+  const bootRows = bootSetting(s);
   const dl = (key, value) => [h('dt', {}, key), h('dd', {}, value)];
   return h('div', {},
     h('h2', {}, `Subnet ${s.id}`, meta.writable && editable && !s.sharedNetwork
@@ -1603,6 +1617,7 @@ function subnetCard(s, editable, reload) {
           dl('Gateway', inheritable(s, 'routers', s.gateways)),
           dl('DNS', [inheritable(s, 'domain-name-servers', s.dnsServers), classSetting(s, 'domain-name-servers')]),
           dl('Lease lifetime', s.validLifetime != null ? fmtDuration(s.validLifetime) : '–'),
+          bootRows.length ? dl('Network boot', bootRows) : null,
           s.outsidePools != null ? dl('Leases outside pools', fmtCount(s.outsidePools)) : null,
           dl('Reservations', h('a', { href: `#/reservations?subnet=${encodeURIComponent(s.subnet)}` }, fmtCount(s.reservations))),
           s.declined ? dl('Declined', fmtCount(s.declined)) : null,

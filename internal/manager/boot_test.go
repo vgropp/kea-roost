@@ -90,6 +90,47 @@ func TestCheckBoot(t *testing.T) {
 	}
 }
 
+func TestSubnetBoot(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.fake.Config["next-server"], e.fake.Config["boot-file-name"] = "192.0.2.9", "global.efi"
+	update := func(b *kea.Boot) {
+		t.Helper()
+		in := subnetInput()
+		in.Boot = b
+		if res, err := e.mgr.UpdateSubnet(ctx, "u", 1, in); err != nil || res.Status != StatusOK {
+			t.Fatalf("got %+v %v", res, err)
+		}
+	}
+	view := func() SubnetView {
+		t.Helper()
+		list, err := e.mgr.Subnets(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list.Subnets[0]
+	}
+
+	update(&kea.Boot{})
+	if v := view(); v.Boot != (kea.Boot{}) || v.InheritedBoot != (kea.Boot{NextServer: "192.0.2.9", BootFileName: "global.efi"}) {
+		t.Errorf("inherited values: %+v %+v", v.Boot, v.InheritedBoot)
+	}
+	update(&pxe)
+	update(nil)
+	if got := view().Boot; got != pxe {
+		t.Errorf("got %+v, want %+v", got, pxe)
+	}
+	update(&kea.Boot{BootFileName: "own.efi"})
+	if raw := e.rawSubnet(); raw["next-server"] != nil || raw["boot-file-name"] != "own.efi" {
+		t.Errorf("subnet %v", raw)
+	}
+	in := subnetInput()
+	in.Boot = &kea.Boot{NextServer: "tftp.lan"}
+	if _, err := e.mgr.CheckSubnet(ctx, 1, in); err == nil {
+		t.Error("a host name was accepted as TFTP server")
+	}
+}
+
 func TestPoolClasses(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
