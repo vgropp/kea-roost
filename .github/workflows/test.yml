@@ -55,7 +55,9 @@ jobs:
         run: go run ./cmd/oui-update
 
       - run: go vet ./...
-      - run: go test -race -shuffle=on ./...
+      - run: go test -race -shuffle=on -coverpkg=./... -coverprofile=coverage.out ./...
+      - name: Check the test coverage
+        run: go run ./cmd/coverage coverage.out
       - run: go test -tags kea ./internal/manager
 
   # The browser tests are slow, so they run next to the others.
@@ -145,16 +147,29 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+  # The browser gets the plain JavaScript as it is; nothing is built here.
+  js:
+    name: ${{ startsWith(github.head_ref, 'renovate/') && 'js (see branch)' || 'js' }}
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: lts/*
           cache: npm
 
-      # ESLint and a TypeScript check of the plain JavaScript; nothing is built
-      - name: Check JavaScript
-        run: |
-          npm ci --no-audit --no-fund
-          npm run lint
+      - run: npm ci --no-audit --no-fund
+
+      - name: Run the unit tests
+        run: npm test
+
+      - name: Run ESLint and the TypeScript check
+        if: ${{ !cancelled() }}
+        run: npm run lint
 
   docker:
     name: ${{ startsWith(github.head_ref, 'renovate/') && 'docker (see branch)' || 'docker' }}

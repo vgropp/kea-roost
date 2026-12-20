@@ -255,7 +255,7 @@ func TestSubpathBehindReverseProxy(t *testing.T) {
 					t.Errorf("index.html has an absolute reference: %s", attr)
 				}
 			}
-			for _, path := range []string{"app.js", "style.css", "theme.js", "theme-modern.css", "api/dashboard"} {
+			for _, path := range []string{"app.js", "logic.js", "style.css", "theme.js", "theme-modern.css", "api/dashboard"} {
 				if res, _ := do(t, proxy, "GET", "/kea-roost/"+path, "", true); res.StatusCode != 200 {
 					t.Errorf("%s: %d", path, res.StatusCode)
 				}
@@ -409,15 +409,17 @@ func TestDevicesWithoutMonitor(t *testing.T) {
 
 func TestSecurityHeadersAndAssets(t *testing.T) {
 	_, srv := setup(t, web.Auth{})
-	for _, path := range []string{"/", "/app.js", "/style.css", "/theme.js", "/theme-modern.css"} {
+	for _, path := range []string{"/", "/app.js", "/logic.js", "/style.css", "/theme.js", "/theme-modern.css"} {
 		res, _ := do(t, srv, "GET", path, "", false)
 		if res.StatusCode != 200 || !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'self'") {
 			t.Errorf("%s: %d %v", path, res.StatusCode, res.Header)
 		}
 	}
-	_, js := do(t, srv, "GET", "/app.js", "", false)
-	if strings.Contains(strings.ReplaceAll(js, "must never assign innerHTML", ""), "innerHTML") {
-		t.Error("app.js must not use innerHTML: hostnames come from DHCP clients")
+	for _, path := range []string{"/app.js", "/logic.js"} {
+		_, js := do(t, srv, "GET", path, "", false)
+		if strings.Contains(strings.ReplaceAll(js, "must never assign innerHTML", ""), "innerHTML") {
+			t.Errorf("%s must not use innerHTML: hostnames come from DHCP clients", path)
+		}
 	}
 }
 

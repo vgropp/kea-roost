@@ -1,3 +1,8 @@
+import {
+  DATE_LOCALE, ip6Key, ipKey, fmtDuration, fmtTime, fmtShort, fmtCount, fmtAge, seenState, shownName,
+  suggestedName, searchLink, splitList, bootTexts, optionTexts, settingTexts, optionSource, severityWord, checkLabel,
+} from './logic.js';
+
 // Hostnames and option values originate from DHCP clients. All text therefore
 // goes through textContent; this file must never assign innerHTML.
 /**
@@ -54,46 +59,6 @@ async function api(method, path, body) {
     throw Object.assign(new Error((data && data.error) || `HTTP ${res.status}`), { problems: data && data.problems });
   }
   return data;
-}
-
-// Sort key of an IPv6 address: all eight groups written out, so text order is address order.
-function ip6Key(ip) {
-  if (!ip) return '';
-  const address = ip.split('/')[0];
-  const [head, tail = ''] = address.split('::');
-  const first = head ? head.split(':') : [];
-  const last = tail ? tail.split(':') : [];
-  const groups = address.includes('::') ? [...first, ...Array(Math.max(0, 8 - first.length - last.length)).fill('0'), ...last] : first;
-  return groups.map(g => g.padStart(4, '0')).join('');
-}
-
-function ipKey(ip) {
-  return (ip || '').split('.').reduce((n, part) => n * 256 + Number(part), 0);
-}
-
-const DATE_LOCALE = 'de-DE';
-
-function fmtDuration(sec) {
-  if (sec === null || sec === undefined) return '–';
-  if (sec <= 0) return '0s';
-  const d = Math.floor(sec / 86400), hr = Math.floor(sec / 3600) % 24;
-  const m = Math.floor(sec / 60) % 60, s = sec % 60;
-  if (d) return `${d}d ${hr}h`;
-  if (hr) return `${hr}h ${m}m`;
-  if (m) return `${m}m ${s}s`;
-  return `${s}s`;
-}
-
-function fmtTime(t) {
-  return t ? new Date(t).toLocaleString(DATE_LOCALE).replace(', ', ' ') : '–';
-}
-
-function fmtShort(t) {
-  return new Date(t).toLocaleString(DATE_LOCALE, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(', ', ' ');
-}
-
-function fmtCount(n) {
-  return n === null || n === undefined ? '–' : n.toLocaleString(undefined);
 }
 
 function state(kind, text) {
@@ -469,17 +434,6 @@ function clientIdCell(id, mac) {
   return value;
 }
 
-// shownName drops the dot a client puts at the end of its FQDN.
-function shownName(name) {
-  return (name || '').replace(/\.$/, '') || '–';
-}
-
-// suggestedName turns the name a client sent into one for a reservation. A client that
-// sends its FQDN ends it with a dot, which nobody types when looking a device up.
-function suggestedName(name) {
-  return (name || '').trim().replace(/[^a-zA-Z0-9_.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
-}
-
 // Opens the create dialog prefilled from a lease. Everything stays editable, so
 // the client can be given a different address than the one it holds now.
 async function reserveLease(lease, reload) {
@@ -491,10 +445,6 @@ async function reserveLease(lease, reload) {
     ipAddress: lease.ipAddress,
     hostname: suggestedName(lease.hostname),
   });
-}
-
-function searchLink(page, text) {
-  return `#/${page}?q=${encodeURIComponent(text)}`;
 }
 
 // Opens the client popup from any table.
@@ -538,21 +488,6 @@ function whereCell(w, full) {
   const bars = h('span', { class: 'bars', 'aria-hidden': 'true' },
     [1, 2, 3, 4].map(bar => h('i', { class: bar <= strength ? 'on' : '' })));
   return h('span', { class: 'where', title }, bars, w.accessPoint, full ? ` ${w.signal}` : '');
-}
-
-// bootTexts lists what a reservation or class sets for booting from the network.
-function bootTexts(b) {
-  return [['next-server', b?.nextServer], ['boot-file-name', b?.bootFileName], ['server-hostname', b?.serverHostname]]
-    .filter(([, value]) => value).map(([name, value]) => `${name}=${value}`);
-}
-
-function optionTexts(options) {
-  return options.map(o => `${o.name || o.code}=${o.data}`);
-}
-
-// settingTexts lists everything a class or reservation sets.
-function settingTexts(c) {
-  return [...bootTexts(c.boot), ...optionTexts(c.options)];
 }
 
 // classPicker offers classes by name; read returns the checked ones in this order.
@@ -804,22 +739,6 @@ pages.reservations = params => {
     h('button', { onclick: load }, 'Refresh')), notice, table.el);
   load();
 };
-
-// Age of a device's last ARP packet. "current" allows for missing a few runs of
-// an active scan of the monitor.
-const SEEN_CURRENT = 15 * 60e3;
-const SEEN_RECENT = 86400e3;
-
-function seenState(row) {
-  const age = Date.now() - new Date(row.lastSeen).getTime();
-  if (age < SEEN_CURRENT) return { key: 'current', kind: 'ok', label: 'current' };
-  if (age < SEEN_RECENT) return { key: 'recent', kind: 'neutral', label: 'recent' };
-  return { key: 'stale', kind: 'warn', label: 'stale' };
-}
-
-function fmtAge(t) {
-  return fmtDuration(Math.floor((Date.now() - new Date(t).getTime()) / 1000)) + ' ago';
-}
 
 pages.devices = params => {
   const notice = h('div');
@@ -1447,10 +1366,6 @@ pages.classes = params => {
   load();
 };
 
-function splitList(text) {
-  return text.split(',').map(v => v.trim()).filter(Boolean);
-}
-
 // pdPoolRow edits one prefix pool: the prefix it splits and the length it hands out.
 function pdPoolRow(list, p) {
   const prefix = h('input', { class: 'mono-input', placeholder: 'fd00:db8:2::/48', 'aria-label': 'Prefix', value: p ? `${p.prefix}/${p.prefixLen}` : '' });
@@ -1475,14 +1390,6 @@ function poolRow(list, value, v6, classNames = [], listed = []) {
   list.append(row);
 }
 
-// optionSource is the level an option of a subnet comes from, such as global. Kea
-// can report an option by its code alone, so the code counts as well.
-const OPTION_CODES = { routers: 3, 'domain-name-servers': 6, 'dns-servers': 23 };
-
-function optionSource(s, name) {
-  return s.options.find(o => o.name === name || (o.code && o.code === OPTION_CODES[name]))?.source || '';
-}
-
 // inheritable shows a value of a subnet and, when the subnet does not set it
 // itself, where it comes from.
 function inheritable(s, name, values) {
@@ -1504,7 +1411,7 @@ function ownInput(s, name, values) {
 // subnet's own value wins over them; without one they win over the global value.
 function classSetting(s, name) {
   const own = optionSource(s, name) === 'subnet';
-  return (s.additionalClasses ?? []).filter(c => c.options.some(o => o.name === name || (o.code && o.code === OPTION_CODES[name]))).map(c => [' ',
+  return (s.additionalClasses ?? []).filter(c => c.options.some(o => o.name === name)).map(c => [' ',
     h('span', {
       class: own ? 'tag muted' : 'tag',
       title: own ? `Class ${c.name} sets it as well, but the subnet's own value wins` : `Class ${c.name} sets it for the clients it applies to`,
@@ -1933,10 +1840,6 @@ function serverCard(s, row, several, reload, base, family) {
 
 const SEVERITY_KIND = { info: 'neutral', ok: 'ok', warn: 'warn', crit: 'crit' };
 
-function severityWord(severity) {
-  return { info: 'note', ok: 'ok', warn: 'warning', crit: 'problem' }[severity] || severity;
-}
-
 function kvRows(rows) {
   return h('dl', { class: 'kv' }, rows.filter(Boolean).flatMap(([key, value]) => [h('dt', {}, key), h('dd', {}, value)]));
 }
@@ -2143,10 +2046,6 @@ function findingLink(f) {
   if (!f.page) return f.target;
   if (f.ipv6) return h('a', { href: `#/${f.page}?v=6${f.query ? '&q=' + encodeURIComponent(f.query) : ''}` }, f.target);
   return h('a', { href: f.query ? searchLink(f.page, f.query) : '#/' + f.page }, f.target);
-}
-
-function checkLabel(c) {
-  return c.server ? `${c.server}: ${c.name}` : c.name;
 }
 
 // The number on top opens the list behind it, problems first.

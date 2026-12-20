@@ -63,6 +63,9 @@ var sharedBrowser = sync.OnceValues(func() (context.Context, error) {
 func TestMain(m *testing.M) {
 	code := m.Run()
 	stopBrowser()
+	if len(scripts) > 0 {
+		reportCoverage()
+	}
 	os.Exit(code)
 }
 
@@ -206,6 +209,7 @@ func startWith(t *testing.T, accounts web.Auth, loggedIn bool) *browser {
 	if err := chromedp.Do(ctx, chromedp.Navigate("about:blank")); err != nil {
 		t.Fatal(err)
 	}
+	recordCoverage(b)
 	if loggedIn {
 		session := sessionFor(t, srv.URL, "admin", adminPassword)
 		if _, err := chromedp.Call(ctx, network.SetCookie, network.SetCookieParams{Name: session.Name, Value: session.Value, URL: srv.URL}); err != nil {
@@ -685,18 +689,6 @@ func TestServersPageWithOneServer(t *testing.T) {
 			t.Errorf("%s belongs to several servers: %s", part, got)
 		}
 	}
-}
-
-// pairState is the HA state of one half of a hot-standby pair.
-func pairState(local, remote string) []any {
-	return []any{map[string]any{
-		"ha-mode": "hot-standby",
-		"ha-servers": map[string]any{
-			"local": map[string]any{"role": local, "scopes": []any{}, "server-name": local, "state": "hot-standby", "system-time": "2026-10-30 12:00:00"},
-			"remote": map[string]any{"age": 3, "clock-skew": 0, "communication-interrupted": false, "in-touch": true,
-				"last-scopes": []any{}, "last-state": "hot-standby", "role": remote, "server-name": remote},
-		},
-	}}
 }
 
 func TestServersPageForIPv6(t *testing.T) {
