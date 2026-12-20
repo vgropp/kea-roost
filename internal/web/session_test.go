@@ -67,7 +67,7 @@ func managerFor(t *testing.T) (*keatest.Server, *manager.Manager) {
 func TestOnlyTheInterfaceWorksWithoutASession(t *testing.T) {
 	_, srv := setup(t, login)
 	c := browserClient(t)
-	for _, path := range []string{"/", "/app.js", "/style.css"} {
+	for _, path := range []string{"/", "/app.js", "/logic.js", "/style.css"} {
 		if res, _ := call(t, c, srv, "GET", path, ""); res.StatusCode != http.StatusOK {
 			t.Errorf("%s: %d", path, res.StatusCode)
 		}

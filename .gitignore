@@ -4,4 +4,5 @@ internal/oui/oui.tsv.gz
 kea-dhcp4.conf.*
 kea-dhcp6.conf.*
 node_modules/
+coverage.out
 compose.override.yaml

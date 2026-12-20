@@ -337,7 +337,7 @@ func TestNoChangeWithoutBackup(t *testing.T) {
 func TestVerifyDetectsDifferentResult(t *testing.T) {
 	e := setup(t)
 	e.seed()
-	e.fake.SilentUpdate = true
+	e.fake.Fail["reservation-update"] = keatest.Failure{Text: "done"}
 	in := input()
 	in.IPAddress = "192.0.2.11"
 	res, err := e.mgr.UpdateReservation(context.Background(), "u", in)

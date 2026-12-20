@@ -32,7 +32,6 @@ type Server struct {
 	Persisted               []map[string]any // state of Hosts at the last config-write
 	Calls                   []string
 	Fail                    map[string]Failure
-	SilentUpdate            bool            // reservation-update reports success without doing anything
 	Unknown                 map[string]bool // commands answered with result 2
 	User, Pass              string
 	// DHCP6 makes the fake a kea-dhcp6: config-get answers with Dhcp6 and the
@@ -49,12 +48,15 @@ type Server struct {
 	Hold map[string]chan struct{}
 }
 
-// Failure makes one command misbehave.
+// Failure makes one command misbehave. With result 0 it reports success and does nothing.
 type Failure struct {
 	Result int
 	Text   string
 	Drop   bool // abort the connection without an answer
 	After  bool // Drop only after the command took effect
+	Skip   int  // calls that still work before the failure starts
+	// Garbage answers with success and arguments of a wrong type.
+	Garbage bool
 }
 
 // New returns a fake with one subnet and a hot-standby HA state.
@@ -190,9 +192,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	failure, failing := s.Fail[req.Command]
+	if failing && failure.Skip > 0 {
+		failure.Skip--
+		s.Fail[req.Command] = failure
+		failing = false
+	}
 	if failing && !failure.After {
 		if failure.Drop {
 			panic(http.ErrAbortHandler)
+		}
+		if failure.Garbage {
+			reply(w, 0, "", "garbage")
+			return
 		}
 		reply(w, failure.Result, failure.Text, nil)
 		return
@@ -405,9 +416,7 @@ func (s *Server) handle(command string, args map[string]any) (int, string, any) 
 		if i < 0 {
 			return 1, "Host not updated (not found).", nil
 		}
-		if !s.SilentUpdate {
-			s.Hosts[i] = h
-		}
+		s.Hosts[i] = h
 		return 0, "Host updated.", nil
 	case "reservation-del":
 		if args["operation-target"] != "memory" {

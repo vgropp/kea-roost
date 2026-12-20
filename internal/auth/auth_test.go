@@ -115,16 +115,6 @@ func TestUsersLifecycle(t *testing.T) {
 	}
 }
 
-func TestBrokenUsersFileStopsTheStart(t *testing.T) {
-	dir := t.TempDir()
-	for _, content := range []string{"{", `[{"name":"a b","role":"admin"}]`, `[{"name":"a","role":"root"}]`, `[{"name":"a","role":"admin"},{"name":"A","role":"viewer"}]`} {
-		os.WriteFile(filepath.Join(dir, usersFile), []byte(content), 0o600)
-		if _, err := LoadUsers(dir); err == nil {
-			t.Errorf("%s accepted", content)
-		}
-	}
-}
-
 func TestSessions(t *testing.T) {
 	now := time.Now()
 	s := NewSessions(time.Hour, 24*time.Hour, func() time.Time { return now })

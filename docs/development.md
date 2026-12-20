@@ -30,12 +30,33 @@ installed:
 
     go test -tags kea ./internal/manager
 
+CI fails if the unit tests, those of `go test ./...`, cover less than 80 % of the Go
+statements or less than 80 % of the branches, and lists both for each package in the
+summary of the job. The browser tests and those against the real Kea do not count. To
+check it before a push:
+
+    go test -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
+    go run ./cmd/coverage coverage.out
+
+Go itself measures statements only. `cmd/coverage` derives the branches from how often
+each block ran: an `if` needs a run with the condition true and one with it false, a
+`switch` one for each case and one that matches none. Loops and the parts of `&&` and
+`||` do not count.
+
 The interface is plain JavaScript without a build step: the browser gets
 `internal/web/static` as it is. ESLint and a TypeScript check of that JavaScript need
 Node.js; the types for the check are in `internal/web/types` and are not served:
 
     npm ci
     npm run lint
+
+What needs no page, such as formatting and sorting, is in `static/logic.js` and has unit
+tests in `internal/web/jstest`. They run in Node.js itself, without a test framework, and
+fail below 80 % of the lines or branches:
+
+    npm test
+
+The browser tests cover the rest and print how much of each script they ran.
 
 `go test ./...` also checks the documentation against the code: links, anchors and
 screenshots, the settings in [Configuration](configuration.md) and the rules in

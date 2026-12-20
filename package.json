@@ -1,10 +1,11 @@
 {
   "name": "kea-roost-frontend-checks",
   "private": true,
-  "description": "Lint and type checks of the frontend. Nothing here is built or shipped: the browser gets internal/web/static as it is.",
+  "description": "Lint, type checks and unit tests of the frontend. Nothing here is built or shipped: the browser gets internal/web/static as it is.",
   "type": "module",
   "scripts": {
-    "lint": "eslint && tsc -p ."
+    "lint": "eslint && tsc -p .",
+    "test": "node --test --experimental-test-coverage --test-coverage-include=internal/web/static/logic.js --test-coverage-lines=80 --test-coverage-branches=80 internal/web/jstest/*.test.js"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
