@@ -49,6 +49,8 @@ lease into a static DHCP reservation in two clicks.
   [arpmonitor](https://github.com/vgropp/arpmonitor) and
   [openwrt-ap-dashboard](https://github.com/vgropp/openwrt-ap-dashboard).
 - **[DNS names](docs/dns-names.md):** a hosts file of all reservations, IPv4 and IPv6, for dnsmasq or CoreDNS.
+- **[API tokens](docs/api.md):** devices, leases and server state for programs such as Home Assistant,
+  and disconnecting WiFi clients through openwrt-ap-dashboard.
 - **[Prometheus metrics](docs/metrics.md):** compatible with the common Kea exporters.
 - **Audit log and backups:** every change with its user and result.
 - **Interface:** Classic and Modern themes in light and dark, usable on a phone, without
@@ -122,6 +124,7 @@ hosts can block project networks from reaching local services.
 | [Address map](docs/address-map.md) | Free ranges and how they are found |
 | [Diagnostics](docs/diagnostics.md) | Client details, health, configuration review |
 | [Devices](docs/devices.md) | Devices page, arpmonitor and openwrt-ap-dashboard |
+| [API tokens](docs/api.md) | Access for programs such as Home Assistant |
 | [DNS names](docs/dns-names.md) | Hosts file for a DNS server |
 | [Prometheus metrics](docs/metrics.md) | Metrics and their names |
 | [Development](docs/development.md) | Build and test without Docker |

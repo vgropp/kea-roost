@@ -542,7 +542,7 @@ func (m *Manager) Client(ctx context.Context, id string) (*ClientView, error) {
 		}
 	}
 	if c, ok := wifi[mac]; ok {
-		v.Wifi = c.view()
+		v.Wifi = c.view(m.now())
 	}
 	other := ""
 	if host != nil {

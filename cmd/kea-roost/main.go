@@ -138,11 +138,16 @@ func run() error {
 	}
 	if cfg.APDashboardURL != "" {
 		mgr.SetAPDashboard(cfg.APDashboardURL)
+		mgr.SetAPDashboardToken(cfg.APDashboardToken)
 	}
 	if err := mgr.LoadSettings(); err != nil {
 		return err
 	}
 	users, err := auth.LoadUsers(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	tokens, err := auth.LoadTokens(cfg.DataDir)
 	if err != nil {
 		return err
 	}
@@ -162,7 +167,7 @@ func run() error {
 		return err
 	}
 	handler := web.New(mgr, web.Auth{
-		Users: users, SetupCode: setupCode, TrustedProxies: cfg.TrustedProxies,
+		Users: users, Tokens: tokens, SetupCode: setupCode, TrustedProxies: cfg.TrustedProxies,
 		MetricsUser: cfg.MetricsUser, MetricsPassword: cfg.MetricsPass, MetricsOff: cfg.MetricsOff,
 		OIDC: sso, PasswordLoginOff: !cfg.PasswordLogin,
 	}, cfg.BasePath)

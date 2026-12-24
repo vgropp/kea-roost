@@ -19,6 +19,7 @@ Kea Roost reads its settings from environment variables, usually `.env`.
 | `DNS_HOSTS_DIR`, `DNS_HOSTS_DOMAIN` | Hosts file of all reservations, see [DNS names](dns-names.md) | off |
 | `ARPMONITOR_URL` | [arpmonitor](devices.md#arpmonitor), base URL with port | empty |
 | `APDASHBOARD_URL` | [openwrt-ap-dashboard](devices.md#openwrt-ap-dashboard), base URL | empty |
+| `APDASHBOARD_TOKEN` | Its `BACKEND_API_TOKEN`, to [disconnect WiFi clients](devices.md#disconnecting-wifi-clients) | empty: read only |
 | `METRICS_ENABLED` | `false` removes `/metrics` | `true` |
 | `METRICS_USER`, `METRICS_PASSWORD` | Login for `/metrics`, see [Prometheus metrics](metrics.md) | open |
 | `MANAGER_LISTEN` | Listen address | `:8080` |
@@ -41,9 +42,8 @@ Two more are read by `compose.yaml` only: `MANAGER_PORT`, the port on the Docker
 when they are still set. The windows of the ARP monitor are on the Settings page now.
 
 All `kea-dhcp6` and peer sockets use the login of `KEA_URL`. `KEA_PASSWORD`,
-`METRICS_PASSWORD` and `OIDC_CLIENT_SECRET` can also come from a file through
-`KEA_PASSWORD_FILE`, `METRICS_PASSWORD_FILE` and `OIDC_CLIENT_SECRET_FILE`, such as a
-Docker secret.
+`METRICS_PASSWORD`, `APDASHBOARD_TOKEN` and `OIDC_CLIENT_SECRET` can also come from a file
+through the same name with `_FILE` at the end, such as a Docker secret.
 
 Backups contain the Kea configuration with its passwords in plain text, so do not expose
 Kea Roost unprotected. It speaks HTTP only; TLS belongs in a proxy in front.
@@ -55,7 +55,7 @@ Kea Roost unprotected. It speaks HTTP only; TLS belongs in a proxy in front.
 The Settings page holds time windows and thresholds: how far back the devices page and
 the review look, when a device counts as online, when warnings start, and the limit of
 failed logins. They are saved in `settings.json` in the data volume and apply at once.
-Below them, admins manage the [accounts](accounts.md).
+Below them, admins manage the [accounts](accounts.md) and [API tokens](api.md).
 
 ## Behind a reverse proxy
 

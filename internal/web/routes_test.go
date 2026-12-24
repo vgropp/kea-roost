@@ -32,6 +32,10 @@ var ownWrites = map[string]bool{
 	"PUT /api/account/password": true, "POST /api/account/sso-link": true,
 }
 
+// Disconnecting is open to admins and to API tokens of that scope, so it checks by itself;
+// see TestDisconnectNeedsAdminOrScope.
+const disconnectRoute = "POST /api/wifi/{mac}/disconnect"
+
 func TestEveryRouteIsGuarded(t *testing.T) {
 	source, err := os.ReadFile("web.go")
 	if err != nil {
@@ -48,7 +52,7 @@ func TestEveryRouteIsGuarded(t *testing.T) {
 		t.Fatalf("viewer login: %d", res.StatusCode)
 	}
 	fill := strings.NewReplacer("{subnet}", "1", "{type}", "hw-address", "{id}", "aa:bb:cc:00:00:01",
-		"{ip}", "192.0.2.10", "{name}", "standby", "{action}", "sync")
+		"{ip}", "192.0.2.10", "{name}", "standby", "{mac}", "aa:bb:cc:00:00:03", "{action}", "sync")
 	for _, r := range routes {
 		method, pattern, guarded := r[1], r[2], r[3] != ""
 		path := fill.Replace(pattern)
@@ -57,7 +61,7 @@ func TestEveryRouteIsGuarded(t *testing.T) {
 				t.Errorf("%s %s without login: %d", method, pattern, res.StatusCode)
 			}
 		}
-		if guarded {
+		if guarded || method+" "+pattern == disconnectRoute {
 			if res, _ := call(t, viewer, srv, method, path, "{}"); res.StatusCode != http.StatusForbidden {
 				t.Errorf("%s %s as viewer: %d", method, pattern, res.StatusCode)
 			}

@@ -38,4 +38,20 @@ The [Settings](configuration.md#settings) page sets how far back Kea Roost looks
 WiFi clients of several OpenWrt access points. With `APDASHBOARD_URL` set, the devices
 and leases pages show the access point and signal of WiFi clients, with the network in
 the tooltip. A connected client counts as seen now, and clients the monitor does not
-know get their own entry. Kea Roost only reads from the dashboard.
+know get their own entry.
+
+### Disconnecting WiFi clients
+
+By default Kea Roost only reads from the dashboard. To disconnect clients, give both
+the same secret: `BACKEND_API_TOKEN` of the dashboard, next to its
+`BACKEND_READONLY_HOST`, and `APDASHBOARD_TOKEN` of Kea Roost. Admins then get a
+**Disconnect** button on the devices page, and so do programs with an
+[API token](api.md) of the scope `disconnect`. Each use is in the audit log.
+
+The button only shows for clients the dashboard saw within the last 5 minutes, as it
+keeps listing those that left.
+
+The access point drops the client but does not block it, so most devices reconnect
+within seconds. That helps a device that clings to a distant access point; it does not
+keep anybody out. If `APDASHBOARD_URL` is plain HTTP, the token travels unencrypted, so
+keep that connection on the Docker host or a trusted network.

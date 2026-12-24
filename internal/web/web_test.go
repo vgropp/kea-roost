@@ -74,6 +74,9 @@ func testAuth(t *testing.T, a web.Auth) web.Auth {
 		t.Fatal(err)
 	}
 	a.Users = users
+	if a.Tokens, err = auth.LoadTokens(dir); err != nil {
+		t.Fatal(err)
+	}
 	return a
 }
 

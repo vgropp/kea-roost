@@ -372,7 +372,7 @@ func (m *Manager) leases6(ctx context.Context, arp []arpDevice) (*Lease6List, er
 			v.Device = reservationRef(d, "", "")
 		}
 		if c, ok := wifi[strings.ToLower(v.HWAddress)]; ok && v.HWAddress != "" {
-			v.Wifi = c.view()
+			v.Wifi = c.view(m.now())
 		}
 		list.Leases = append(list.Leases, v)
 	}
