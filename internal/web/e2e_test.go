@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,9 @@ const (
 
 // Replaced by the screenshots, which show more devices than the tests need.
 var monitorAnswer, dashboardAnswer string
+
+// disconnected is the path of the last disconnect the openwrt-ap-dashboard got.
+var disconnected atomic.Value
 
 // withoutPeer starts the next browser with a single Kea server without HA.
 var withoutPeer bool
@@ -173,7 +177,12 @@ func startWith(t *testing.T, accounts web.Auth, loggedIn bool) *browser {
 	if !withoutPeer {
 		mgr.AddPeer("standby", peerClient)
 	}
-	dashboard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	dashboard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			disconnected.Store(r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if dashboardAnswer != "" {
 			fmt.Fprint(w, dashboardAnswer)
 			return
@@ -183,6 +192,7 @@ func startWith(t *testing.T, accounts web.Auth, loggedIn bool) *browser {
 	}))
 	t.Cleanup(dashboard.Close)
 	mgr.SetAPDashboard(dashboard.URL)
+	mgr.SetAPDashboardToken("0123456789abcdef")
 	// the address is known before the handler, for the callback of single sign-on
 	srv := httptest.NewUnstartedServer(nil)
 	if accounts.OIDC != nil && accounts.OIDC.RedirectURL == "" {
@@ -1136,6 +1146,36 @@ func TestUsersPage(t *testing.T) {
 	b.exec(`const f = document.querySelector('dialog form'); f.querySelector('input').value = 'helper';
 		f.querySelector('input[type="password"]').value = 'helper passphrase'; f.requestSubmit()`)
 	b.poll(`document.querySelectorAll('#users tbody tr').length === 3`)
+}
+
+func TestTokensPage(t *testing.T) {
+	b := start(t)
+	b.do(chromedp.Navigate(b.url + "/#/settings"))
+	b.poll(`document.querySelector('#tokens .empty, #tokens tbody') !== null`)
+	b.exec(`[...document.querySelectorAll('#tokens button')].find(x => x.textContent === 'New token').click()`)
+	b.poll(`document.querySelector('dialog form') !== null`)
+	b.exec(`const f = document.querySelector('dialog form'); f.querySelector('input').value = 'homeassistant';
+		f.querySelector('select').value = 'disconnect'; f.requestSubmit()`)
+	b.poll(`document.querySelector('dialog input[readonly]')?.value.startsWith('kr_')`)
+	b.exec(`document.querySelector('dialog .dialog-actions button').click()`)
+	b.poll(`document.querySelector('#tokens tbody').textContent.includes('homeassistant')`)
+	b.exec(`[...document.querySelectorAll('#tokens tbody button')].find(x => x.textContent === 'Delete').click()`)
+	b.poll(`document.querySelector('dialog button.solid') !== null`)
+	b.exec(`document.querySelector('dialog button.solid').click()`)
+	b.poll(`!document.querySelector('#tokens').textContent.includes('homeassistant')`)
+}
+
+func TestDisconnectInTheBrowser(t *testing.T) {
+	b := start(t)
+	b.open("devices", "Devices")
+	b.poll(`[...document.querySelectorAll('tbody button')].filter(x => x.textContent === 'Disconnect').length === 1`)
+	b.exec(`[...document.querySelectorAll('tbody button')].find(x => x.textContent === 'Disconnect').click()`)
+	b.poll(`document.querySelector('dialog')?.textContent.includes('Disconnect phone')`)
+	b.exec(`document.querySelector('dialog button.solid').click()`)
+	b.poll(`!document.querySelector('dialog').open`)
+	if got := disconnected.Load(); got != "/api/clients/06:00:00:AA:01:64/disconnect" {
+		t.Errorf("disconnected %v", got)
+	}
 }
 
 func TestSecondFactorSetupInTheBrowser(t *testing.T) {

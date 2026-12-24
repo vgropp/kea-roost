@@ -240,8 +240,8 @@ func TestEveryRouteAnswers(t *testing.T) {
 		}
 	}
 
-	// the account routes and the backup download have tests of their own
-	elsewhere := []string{"/api/session", "/api/login", "/api/account", "/api/logout", "/api/setup", "/api/users", "/api/backups/{name}"}
+	// the account and token routes, the backup download and the disconnect have tests of their own
+	elsewhere := []string{"/api/session", "/api/login", "/api/account", "/api/logout", "/api/setup", "/api/users", "/api/tokens", "/api/wifi/", "/api/backups/{name}"}
 	source, err := os.ReadFile("web.go")
 	if err != nil {
 		t.Fatal(err)

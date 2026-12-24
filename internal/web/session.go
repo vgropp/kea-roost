@@ -46,7 +46,7 @@ func (s *server) account(r *http.Request) (account, bool) {
 	if !ok {
 		return account{}, false
 	}
-	return account{u.Name, u.Role}, true
+	return account{name: u.Name, role: u.Role}, true
 }
 
 // secure tells whether the browser reached the manager over HTTPS, directly or through

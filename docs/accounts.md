@@ -30,6 +30,8 @@ removed or demoted, and nobody can remove their own account. Everybody, admins
 included, changes their own password and 2FA in the account menu, which asks for the
 current password.
 
+Programs do not need an account: they get an [API token](api.md).
+
 ## Sessions
 
 ![Login form](screenshots/login.png)

@@ -176,6 +176,14 @@ func TestScreenshots(t *testing.T) {
 	b.poll(`document.querySelectorAll('#users tbody tr').length === 2`)
 	b.exec(`document.getElementById('users').scrollIntoView()`)
 	shot("users")
+	b.exec(`[...document.querySelectorAll('#tokens button')].find(x => x.textContent === 'New token').click()`)
+	b.exec(`const f = document.querySelector('dialog form'); f.querySelector('input').value = 'homeassistant';
+		f.querySelector('select').value = 'disconnect'; f.requestSubmit()`)
+	b.poll(`document.querySelector('dialog input[readonly]') !== null`)
+	b.exec(`document.querySelector('dialog .dialog-actions button').click()`)
+	b.poll(`document.querySelector('#tokens tbody').textContent.includes('homeassistant')`)
+	b.exec(`document.getElementById('tokens').scrollIntoView()`)
+	shot("tokens")
 
 	subnet := func(cidr string) {
 		b.fake.Lock()

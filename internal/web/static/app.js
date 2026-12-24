@@ -740,6 +740,14 @@ pages.reservations = params => {
   load();
 };
 
+function disconnectDialog(r, reload) {
+  confirmDialog('Disconnect WiFi client', `Disconnect ${r.hostname || r.hwAddress} from ${r.wifi.accessPoint}? It is not blocked and may reconnect at once.`, 'Disconnect', async () => {
+    await api('POST', `wifi/${encodeURIComponent(r.hwAddress)}/disconnect`);
+    closeDialog();
+    reload();
+  });
+}
+
 pages.devices = params => {
   const notice = h('div');
   const table = dataTable({
@@ -793,7 +801,11 @@ pages.devices = params => {
       { key: 'lastSeen', label: 'Last seen', class: 'mono', sort: r => -new Date(r.lastSeen).getTime(), render: r => h('span', { title: fmtTime(r.lastSeen) }, fmtAge(r.lastSeen)) },
       { key: 'firstSeen', label: 'First seen', class: 'mono', sort: r => r.firstSeen ? new Date(r.firstSeen).getTime() : 0, render: r => r.firstSeen ? h('span', { title: fmtTime(r.firstSeen) }, fmtShort(r.firstSeen)) : '–' },
     ],
-    actions: meta.writable ? [r => r.reservation ? null : h('button', {
+    actions: [r => r.wifi?.connected && meta.disconnect ? h('button', {
+      class: 'small',
+      title: 'Take the device off its access point; it may reconnect at once',
+      onclick: () => disconnectDialog(r, load),
+    }, 'Disconnect') : null, ...(meta.writable ? [r => r.reservation ? null : h('button', {
       class: 'small',
       title: 'Create a reservation for this device',
       onclick: async () => {
@@ -803,7 +815,7 @@ pages.devices = params => {
           notice.replaceChildren(errorNote(err));
         }
       },
-    }, 'Reserve')] : [],
+    }, 'Reserve')] : [])],
   });
   const load = async () => {
     try {
@@ -2166,7 +2178,7 @@ pages.settings = () => {
           h('input', { class: 'mono-input', type: 'number', name: f.key, min: String(f.min), max: String(f.max), value: f.value, required: true }), ' ', f.unit),
         h('span', { class: 'muted setting-help' }, `${f.help} Default: ${f.default}.`))))));
   };
-  view.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, 'Settings')), notice, form, ...(meta.writable ? [usersSection()] : []));
+  view.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, 'Settings')), notice, form, ...(meta.writable ? [usersSection(), tokensSection()] : []));
   api('GET', 'settings').then(draw).catch(err => notice.replaceChildren(errorNote(err)));
 };
 
@@ -2469,6 +2481,69 @@ function usersSection() {
     h('p', { class: 'muted' }, 'Admins may change everything, viewers only look. Every user changes their own password and 2FA in the account menu.'),
     notice, table.el,
     h('div', { class: 'dialog-actions' }, h('button', { class: 'primary', type: 'button', onclick: () => userDialog(null, load) }, 'New user')));
+}
+
+const SCOPES = { read: 'read: devices, leases and server state', disconnect: 'disconnect: read, and disconnect WiFi clients' };
+
+function tokensSection() {
+  const notice = h('div');
+  const table = dataTable({
+    search: 'Search API tokens',
+    empty: 'No API tokens',
+    columns: [
+      { key: 'name', label: 'Token', class: 'mono', search: r => r.name },
+      { key: 'scope', label: 'Scope', search: r => r.scope, render: r => h('span', { class: 'tag' }, r.scope) },
+      { key: 'createdBy', label: 'Created by', class: 'mono', search: r => r.createdBy },
+      { key: 'created', label: 'Created', class: 'mono', render: r => fmtShort(r.created) },
+    ],
+    actions: [r => h('button', {
+      class: 'small danger',
+      onclick: () => confirmDialog('Delete API token', `Really delete ${r.name}? The program that uses it loses access at once.`, 'Delete', async () => {
+        await api('DELETE', 'tokens/' + encodeURIComponent(r.name));
+        closeDialog();
+        load();
+      }),
+    }, 'Delete')],
+  });
+  const load = async () => {
+    try {
+      table.setRows(await api('GET', 'tokens'));
+      notice.replaceChildren();
+    } catch (err) {
+      notice.replaceChildren(errorNote(err));
+    }
+  };
+  load();
+  return h('section', { id: 'tokens', class: 'settings-users' },
+    h('div', { class: 'page-head' }, h('h2', {}, 'API tokens')),
+    h('p', { class: 'muted' }, 'A token lets a program such as Home Assistant read devices, leases and the state of the servers, without an account. It works until it is deleted.'),
+    notice, table.el,
+    h('div', { class: 'dialog-actions' }, h('button', { class: 'primary', type: 'button', onclick: () => tokenDialog(load) }, 'New token')));
+}
+
+function tokenDialog(reload) {
+  const error = h('div');
+  const name = h('input', { required: true, autocomplete: 'off' });
+  const scope = h('select', {}, Object.entries(SCOPES).map(([value, label]) => h('option', { value }, label)));
+  const save = async event => {
+    event.preventDefault();
+    try {
+      const { token } = await api('POST', 'tokens', { name: name.value, scope: scope.value });
+      const secret = h('input', { class: 'mono', readonly: true, value: token, onfocus: () => secret.select() });
+      showDialog(h('h2', {}, `API token ${name.value}`),
+        h('div', { class: 'note warn' }, 'Copy the token now, it is not shown again.'),
+        authField('Token', secret),
+        h('div', { class: 'dialog-actions' }, h('button', { class: 'primary', type: 'button', onclick: closeDialog }, 'Done')));
+      secret.focus();
+      reload();
+    } catch (err) {
+      error.replaceChildren(errorNote(err));
+    }
+  };
+  showDialog(h('h2', {}, 'New API token'), error, h('form', { onsubmit: save },
+    authField('Name', name), authField('Scope', scope),
+    h('div', { class: 'dialog-actions' }, h('button', { type: 'button', onclick: closeDialog }, 'Cancel'),
+      h('button', { class: 'primary', type: 'submit' }, 'Create'))));
 }
 
 function userDialog(existing, reload) {

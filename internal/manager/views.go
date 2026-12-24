@@ -62,6 +62,7 @@ type Manager struct {
 	settings   atomic.Pointer[Settings]
 	hidden     atomic.Pointer[map[string]bool]
 	apURL      string
+	apToken    string
 }
 
 // New creates a Manager.
@@ -236,7 +237,7 @@ func (m *Manager) LeasesWithReservations(ctx context.Context) (*LeaseList, error
 	}
 	for i := range list.Leases {
 		if c, ok := wifi[strings.ToLower(list.Leases[i].HWAddress)]; ok {
-			list.Leases[i].Wifi = c.view()
+			list.Leases[i].Wifi = c.view(m.now())
 		}
 	}
 	subnets, err := m.subnets(ctx)

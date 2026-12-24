@@ -229,7 +229,7 @@ func (m *Manager) Devices(ctx context.Context) (*DeviceList, error) {
 			v.Lease = &l
 		}
 		if c, ok := wifi[mac]; ok {
-			v.Wifi = c.view()
+			v.Wifi = c.view(m.now())
 		}
 		if reserved {
 			v.Reservation = reservationRef(host, v.IPAddress, mac)

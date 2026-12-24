@@ -192,3 +192,16 @@ func TestInvalidOIDC(t *testing.T) {
 		})
 	}
 }
+
+func TestAPDashboardToken(t *testing.T) {
+	c, err := Load(env(map[string]string{"KEA_URL": "http://kea", "APDASHBOARD_URL": "http://ap", "APDASHBOARD_TOKEN": "secret"}))
+	if err != nil || c.APDashboardToken != "secret" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := Load(env(map[string]string{"KEA_URL": "http://kea", "APDASHBOARD_TOKEN": "secret"})); err == nil {
+		t.Error("a token without a dashboard was accepted")
+	}
+	if _, err := Load(env(map[string]string{"KEA_URL": "http://kea", "APDASHBOARD_URL": "http://ap", "APDASHBOARD_TOKEN_FILE": "/missing"})); err == nil {
+		t.Error("a missing token file was accepted")
+	}
+}

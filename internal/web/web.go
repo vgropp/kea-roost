@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ const (
 // Auth holds the accounts of the interface and the login of /metrics.
 type Auth struct {
 	Users *auth_.Users
+	// Tokens are the logins of programs, which reach a few routes only.
+	Tokens *auth_.Tokens
 	// SetupCode lets the first visitor create the first admin, while no account exists.
 	// It is only printed to the log, so that only somebody with access to the server
 	// can claim the instance.
@@ -62,10 +65,12 @@ type server struct {
 
 type contextKey struct{}
 
-// account is the logged-in user of a request.
+// account is the logged-in user of a request, or its API token. A token has a scope
+// and no role, so whatever asks for a role refuses it.
 type account struct {
-	name string
-	role auth_.Role
+	name  string
+	role  auth_.Role
+	scope auth_.Scope
 }
 
 // New builds the handler of the manager. basePath is the subpath a reverse proxy
@@ -100,11 +105,15 @@ func New(mgr *manager.Manager, auth Auth, basePath string) http.Handler {
 	mux.HandleFunc("POST /api/users", s.writer(s.createUser))
 	mux.HandleFunc("PUT /api/users/{name}", s.writer(s.updateUser))
 	mux.HandleFunc("DELETE /api/users/{name}", s.writer(s.deleteUser))
+	mux.HandleFunc("GET /api/tokens", s.writer(s.listTokens))
+	mux.HandleFunc("POST /api/tokens", s.writer(s.createToken))
+	mux.HandleFunc("DELETE /api/tokens/{name}", s.writer(s.deleteToken))
 	mux.HandleFunc("GET /api/dashboard", s.dashboard)
 	mux.HandleFunc("GET /api/leases", s.leases)
 	mux.HandleFunc("GET /api/reservations", s.reservations)
 	mux.HandleFunc("GET /api/subnets", s.subnets)
 	mux.HandleFunc("GET /api/devices", s.devices)
+	mux.HandleFunc("POST /api/wifi/{mac}/disconnect", s.disconnectWifi)
 	mux.HandleFunc("GET /api/dhcp6/leases", s.dhcp6(func(ctx context.Context) (any, error) { return s.mgr.Leases6(ctx) }))
 	mux.HandleFunc("GET /api/dhcp6/reservations", s.dhcp6(func(ctx context.Context) (any, error) { return s.mgr.Reservations6(ctx) }))
 	mux.HandleFunc("POST /api/dhcp6/reservations", s.writer(s.createReservation6))
@@ -156,7 +165,7 @@ func New(mgr *manager.Manager, auth Auth, basePath string) http.Handler {
 	}))
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	root.Handle("/", protection.Handler(s.authenticate(noStore(cacheReads(mux)))))
+	root.Handle("/", protection.Handler(s.authenticate(mux, noStore(cacheReads(mux)))))
 	if !auth.MetricsOff {
 		root.HandleFunc("GET /metrics", readCached(s.metricsLogin))
 	}
@@ -257,8 +266,25 @@ func (s *server) metricsLogin(w http.ResponseWriter, r *http.Request) {
 // Paths that work without a session: the interface itself and what it needs to log in.
 var publicAPI = map[string]bool{"/api/session": true, "/api/login": true, "/api/login/totp": true, "/api/login/oidc": true, "/api/login/oidc/callback": true, "/api/logout": true, "/api/setup": true}
 
-func (s *server) authenticate(next http.Handler) http.Handler {
+// authenticate finds out who sends a request. With an API token only the token counts,
+// never a session next to it, and only for the routes of tokenRoutes in mux.
+func (s *server) authenticate(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if secret, ok := bearer(r); ok {
+			token, ok := s.auth.Tokens.Verify(secret)
+			if !ok {
+				slog.Warn("invalid API token", "address", strings.TrimPrefix(s.clientKey(r), "address "))
+				writeJSON(w, http.StatusUnauthorized, errorBody{Error: "invalid API token"})
+				return
+			}
+			if _, pattern := mux.Handler(r); !slices.Contains(tokenRoutes[pattern], token.Scope) {
+				writeJSON(w, http.StatusForbidden, errorBody{Error: "the API token does not allow this"})
+				return
+			}
+			a := account{name: "token:" + token.Name, scope: token.Scope}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextKey{}, a)))
+			return
+		}
 		if a, ok := s.account(r); ok {
 			r = r.WithContext(context.WithValue(r.Context(), contextKey{}, a))
 		} else if strings.HasPrefix(r.URL.Path, "/api/") && !publicAPI[r.URL.Path] {
@@ -305,7 +331,7 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "invalid input", Problems: validation.Problems})
 	case errors.Is(err, manager.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "entry not found"})
-	case errors.Is(err, manager.ErrARPMonitorDisabled):
+	case errors.Is(err, manager.ErrARPMonitorDisabled), errors.Is(err, manager.ErrDisconnectDisabled), errors.Is(err, manager.ErrNotConnected):
 		writeJSON(w, http.StatusNotFound, errorBody{Error: err.Error()})
 	default:
 		if _, ok := errors.AsType[*kea.CommandError](err); !ok {
@@ -329,6 +355,7 @@ func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 		"writable":   currentRole(r) == auth_.RoleAdmin,
 		"role":       currentRole(r),
 		"devices":    s.mgr.DevicesEnabled(),
+		"disconnect": s.mgr.DisconnectEnabled() && mayDisconnect(r),
 		"dhcp6":      s.mgr.HasDHCP6(),
 		"version":    s.mgr.Version(),
 		"user":       user(r),
@@ -336,7 +363,12 @@ func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.mgr.Dashboard(r.Context()))
+	d := s.mgr.Dashboard(r.Context())
+	if a, _ := r.Context().Value(contextKey{}).(account); a.scope != "" {
+		writeJSON(w, http.StatusOK, dashboardForToken(d))
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
 }
 
 func (s *server) leases(w http.ResponseWriter, r *http.Request) {

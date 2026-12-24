@@ -39,8 +39,10 @@ type Config struct {
 	DataDir        string
 	ARPMonitorURL  string
 	APDashboardURL string
-	BasePath       string
-	OIDC           *OIDC
+	// APDashboardToken lets the manager disconnect WiFi clients.
+	APDashboardToken string
+	BasePath         string
+	OIDC             *OIDC
 	// PasswordLogin is false when only single sign-on may log in.
 	PasswordLogin bool
 }
@@ -107,6 +109,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	if c.MetricsPass, err = secret(getenv, "METRICS_PASSWORD"); err != nil {
 		return nil, err
 	}
+	if c.APDashboardToken, err = secret(getenv, "APDASHBOARD_TOKEN"); err != nil {
+		return nil, err
+	}
 	if c.KeaURL == "" {
 		return nil, errors.New("KEA_URL is not set")
 	}
@@ -157,6 +162,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if c.APDashboardURL != "" && !isHTTPURL(c.APDashboardURL) {
 		return nil, fmt.Errorf("APDASHBOARD_URL %q is not an http(s) URL", c.APDashboardURL)
+	}
+	if c.APDashboardToken != "" && c.APDashboardURL == "" {
+		return nil, errors.New("APDASHBOARD_TOKEN needs APDASHBOARD_URL")
 	}
 	c.BasePath = strings.TrimRight(getenv("MANAGER_BASE_PATH"), "/")
 	if c.BasePath != "" && !strings.HasPrefix(c.BasePath, "/") {
