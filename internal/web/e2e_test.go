@@ -317,14 +317,28 @@ func TestDashboard(t *testing.T) {
 	b := start(t)
 	b.open("dashboard", "Dashboard")
 	b.poll(`document.querySelector('.table-wrap tbody tr') !== null`)
+	recent := `[...document.querySelectorAll('h2')].find(x => x.textContent === 'Recent leases').nextElementSibling`
 	head := b.text(`[...document.querySelectorAll('.table-wrap th')].map(t => t.textContent).join(',')`)
-	for _, column := range []string{"IP", "MAC", "Client-ID", "Hostname", "Reservation", "AP", "Subnet", "Last contact", "Status", "Expires", "Remaining"} {
+	for _, column := range []string{"IP", "MAC", "Client-ID", "Hostname", "Reservation", "AP", "Last contact", "Status", "Remaining"} {
 		if !strings.Contains(head, column) {
 			t.Errorf("column %s missing in %s", column, head)
 		}
 	}
-	rows := b.text(`[...document.querySelectorAll('h2')].find(x => x.textContent === 'Recent leases').nextElementSibling.innerText`)
-	reserved := b.text(`[...document.querySelectorAll('h2')].find(x => x.textContent === 'Recent leases').nextElementSibling.querySelector('a.reservation-link')?.textContent ?? ''`)
+	// the address tells the subnet, and Remaining shows the expiry time on hover
+	for _, column := range []string{"Subnet", "Expires"} {
+		if strings.Contains(head, column) {
+			t.Errorf("column %s in %s", column, head)
+		}
+	}
+	if title := b.text(`(() => {
+		const table = ` + recent + `.querySelector('table');
+		const i = [...table.querySelectorAll('th')].findIndex(th => th.textContent.startsWith('Remaining'));
+		return table.querySelector('tbody tr').children[i].querySelector('span')?.title ?? '';
+	})()`); title == "" {
+		t.Error("Remaining has no expiry time")
+	}
+	rows := b.text(recent + `.innerText`)
+	reserved := b.text(recent + `.querySelector('a.reservation-link')?.textContent ?? ''`)
 	if !strings.Contains(rows, "active") || reserved != "nas" || !strings.Contains(rows, "new") {
 		t.Errorf("recent leases: %s", rows)
 	}
@@ -335,6 +349,15 @@ func TestDashboard(t *testing.T) {
 
 func TestTablesFitInEveryTheme(t *testing.T) {
 	b := start(t)
+	// long SLAAC addresses, a MAC with a vendor and the Reserve button on the dashboard
+	b.fake6.Lock()
+	now := time.Now().Unix()
+	b.fake6.Leases6 = append(b.fake6.Leases6,
+		map[string]any{"ip-address": "fd00:db8:1:0:a1b2:c3d4:e5f6:1234", "type": "IA_NA", "duid": "00:03:00:01:02:00:00:aa:01:30", "iaid": 3,
+			"hw-address": "02:00:00:aa:01:30", "hostname": "", "subnet-id": 1, "state": 4, "cltt": now - 30, "valid-lft": 86400},
+		map[string]any{"ip-address": "fd00:db8:1:0:9a8b:7c6d:5e4f:3a2b", "type": "IA_NA", "duid": "00:03:00:01:00:0c:29:aa:01:31", "iaid": 4,
+			"hw-address": "00:0c:29:aa:01:31", "hostname": "tablet-livingroom", "subnet-id": 1, "state": 0, "cltt": now - 40, "valid-lft": 86400})
+	b.fake6.Unlock()
 	pages := map[string]string{"classes": "Client classes", "dashboard": "Dashboard", "leases": "Leases", "reservations": "Reservations", "devices": "Devices", "subnets": "Network"}
 	for _, theme := range []string{"classic", "modern"} {
 		for _, mode := range []string{"light", "dark"} {
@@ -350,6 +373,16 @@ func TestTablesFitInEveryTheme(t *testing.T) {
 					t.Errorf("%s/%s %s: table is wider than the page", theme, mode, page)
 				}
 			}
+		}
+	}
+	// the dashboard fits a browser window on a full-HD screen
+	b.do(chromedp.EmulateViewport(1500, 900))
+	for _, theme := range []string{"classic", "modern"} {
+		b.theme(theme, "light")
+		b.open("dashboard", "Dashboard")
+		b.poll(`[...document.querySelectorAll('button')].some(x => x.textContent === 'Reserve')`)
+		if evaluate[bool](b, `[...document.querySelectorAll('.table-wrap')].some(w => w.scrollWidth > w.clientWidth)`) {
+			t.Errorf("%s dashboard: table is wider than the page", theme)
 		}
 	}
 }
@@ -682,6 +715,87 @@ func TestServersPageOperatesHA(t *testing.T) {
 	b.poll(`document.querySelector('dialog h2')?.textContent === 'Change succeeded'`)
 }
 
+func TestServersPageChangesLogging(t *testing.T) {
+	b := start(t)
+	b.fake.Lock()
+	b.fake.Config["loggers"] = []any{map[string]any{"name": "kea-dhcp4", "severity": "INFO", "output-options": []any{map[string]any{"output": "syslog"}}}}
+	b.fake.Unlock()
+	b.do(chromedp.Navigate(b.url + "/#/servers"))
+	card := `[...document.querySelectorAll('.server-card')].find(c => c.querySelector('.family-tag')?.textContent === 'DHCPv4' && c.querySelector('h3').textContent.startsWith('primary'))`
+	logging := `[...` + card + `?.querySelectorAll('button') ?? []].find(x => x.textContent === 'Logging')`
+	b.poll(logging + ` !== undefined`)
+	b.exec(logging + `.click()`)
+	b.poll(`document.querySelector('dialog')?.textContent.includes('Logging of primary')`)
+	if got := b.text(`document.querySelector('.logger-output').textContent`); got != "syslog" {
+		t.Errorf("output %q", got)
+	}
+	// the debug level only counts with DEBUG
+	if !evaluate[bool](b, `document.querySelector('.logger-row input[type=number]').disabled`) {
+		t.Error("debug level open with INFO")
+	}
+	b.exec(`[...document.querySelectorAll('dialog button')].find(x => x.textContent === 'Add logger').click()`)
+	b.exec(`const rows = document.querySelectorAll('.logger-row'); const row = rows[rows.length - 1];
+		row.querySelector('input').value = 'kea-dhcp4.packets';
+		row.querySelector('input[type=number]').value = '50';`)
+	// a row added and removed again is gone
+	b.exec(`[...document.querySelectorAll('dialog button')].find(x => x.textContent === 'Add logger').click()`)
+	b.exec(`const rows = document.querySelectorAll('.logger-row'); rows[rows.length - 1].querySelector('button').click()`)
+	b.exec(`document.querySelector('dialog form').requestSubmit()`)
+	b.poll(`document.querySelector('dialog')?.textContent.includes('Reload primary?')`)
+	if got := b.text(`document.querySelector('dialog').textContent`); !strings.Contains(got, "Not saved to the configuration file") {
+		t.Errorf("confirmation: %s", got)
+	}
+	// back to the form with what was entered, then save it to the file as well
+	b.exec(`[...document.querySelectorAll('dialog button')].find(x => x.textContent === 'Back').click()`)
+	b.poll(`document.querySelectorAll('.logger-row').length === 2`)
+	b.exec(`document.querySelector('dialog label.check input').click(); document.querySelector('dialog form').requestSubmit()`)
+	b.poll(`document.querySelector('dialog')?.textContent.includes('Reload primary?')`)
+	if got := b.text(`document.querySelector('dialog').textContent`); strings.Contains(got, "Not saved") {
+		t.Errorf("confirmation: %s", got)
+	}
+	b.exec(`document.querySelector('dialog button.solid').click()`)
+	b.poll(`document.querySelector('dialog h2')?.textContent === 'Change succeeded'`)
+	b.fake.Lock()
+	got := fmt.Sprint(b.fake.Config["loggers"])
+	b.fake.Unlock()
+	if !strings.Contains(got, "name:kea-dhcp4.packets") || !strings.Contains(got, "debuglevel:50") || !strings.Contains(got, "syslog") {
+		t.Errorf("loggers: %s", got)
+	}
+}
+
+func TestLoggingIsSavedWithoutAReload(t *testing.T) {
+	b := start(t)
+	b.do(chromedp.Navigate(b.url + "/#/servers"))
+	logging := `[...document.querySelectorAll('.server-card button')].find(x => x.textContent === 'Logging')`
+	b.poll(logging + ` !== undefined`)
+	b.exec(logging + `.click()`)
+	b.poll(`document.querySelector('dialog label.check input') !== null`)
+	b.exec(`document.querySelector('dialog label.check input').click(); document.querySelector('dialog form').requestSubmit()`)
+	b.poll(`document.querySelector('dialog')?.textContent.includes('without a reload')`)
+	b.exec(`[...document.querySelectorAll('dialog button')].find(x => x.textContent === 'Save').click()`)
+	b.poll(`document.querySelector('dialog h2')?.textContent === 'Change succeeded'`)
+	if writes := b.fake.CallCount("config-write"); writes != 1 || b.fake.HasCall("config-set") {
+		t.Errorf("config-write %d, config-set %v", writes, b.fake.HasCall("config-set"))
+	}
+}
+
+func TestLoggingDialogShowsWhatBlocksIt(t *testing.T) {
+	b := start(t)
+	b.peer6.SetHAState("syncing")
+	b.do(chromedp.Navigate(b.url + "/#/servers"))
+	card := `[...document.querySelectorAll('.server-card')].find(c => c.querySelector('.family-tag')?.textContent === 'DHCPv6' && c.querySelector('h3').textContent.startsWith('standby'))`
+	logging := `[...` + card + `?.querySelectorAll('button') ?? []].find(x => x.textContent === 'Logging')`
+	b.poll(logging + ` !== undefined`)
+	b.exec(logging + `.click()`)
+	b.poll(`document.querySelector('dialog')?.textContent.includes('syncing')`)
+	if !evaluate[bool](b, `document.querySelector('dialog button[type=submit]').disabled`) {
+		t.Error("Save is open while HA syncs")
+	}
+	if got := b.text(`document.querySelector('dialog').textContent`); !strings.Contains(got, "No loggers") {
+		t.Errorf("dialog: %s", got)
+	}
+}
+
 func TestServersPageWithOneServer(t *testing.T) {
 	withoutPeer = true
 	b := start(t)
@@ -726,7 +840,7 @@ func TestServersPageForIPv6(t *testing.T) {
 	b.poll(`[...document.querySelectorAll('.server-card')].filter(c => c.querySelector('.family-tag')?.textContent === 'DHCPv6')[1]?.textContent.includes('in sync')`)
 
 	// maintenance goes to the IPv6 pair, not to the IPv4 one
-	b.exec(`[...document.querySelectorAll('.server-card')].filter(c => c.querySelector('.family-tag')?.textContent === 'DHCPv6')[1].querySelector('.ha-actions button').click()`)
+	b.exec(`[...document.querySelectorAll('.server-card')].filter(c => c.querySelector('.family-tag')?.textContent === 'DHCPv6')[1].querySelector('.card-actions button').click()`)
 	b.poll(`document.querySelector('dialog')?.textContent.includes('takes over all DHCP traffic')`)
 	b.exec(`document.querySelector('dialog button.solid').click()`)
 	b.poll(`document.querySelector('dialog h2')?.textContent === 'Change succeeded'`)

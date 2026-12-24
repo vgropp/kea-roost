@@ -128,6 +128,8 @@ func New(mgr *manager.Manager, auth Auth, basePath string) http.Handler {
 	mux.HandleFunc("GET /api/dhcp6/servers", s.dhcp6(func(ctx context.Context) (any, error) { return s.mgr.Servers6(ctx) }))
 	mux.HandleFunc("POST /api/dhcp6/servers/{name}/ha/{action}", s.writer(s.haAction6))
 	mux.HandleFunc("POST /api/dhcp6/servers/{name}/sync", s.writer(s.syncServer6))
+	mux.HandleFunc("GET /api/dhcp6/servers/{name}/logging", s.writer(s.logging(true)))
+	mux.HandleFunc("PUT /api/dhcp6/servers/{name}/logging", s.writer(s.updateLogging(true)))
 	mux.HandleFunc("DELETE /api/leases/{ip}", s.writer(s.deleteLease))
 	mux.HandleFunc("POST /api/reservations", s.writer(s.createReservation))
 	mux.HandleFunc("POST /api/reservations/check", s.writer(readCached(s.checkReservation)))
@@ -154,6 +156,8 @@ func New(mgr *manager.Manager, auth Auth, basePath string) http.Handler {
 	mux.HandleFunc("GET /api/clients/{id}", s.client)
 	mux.HandleFunc("POST /api/servers/{name}/ha/{action}", s.writer(s.haAction))
 	mux.HandleFunc("POST /api/servers/{name}/sync", s.writer(s.syncServer))
+	mux.HandleFunc("GET /api/servers/{name}/logging", s.writer(s.logging(false)))
+	mux.HandleFunc("PUT /api/servers/{name}/logging", s.writer(s.updateLogging(false)))
 	mux.HandleFunc("GET /api/audit", s.writer(s.audit))
 	mux.HandleFunc("GET /api/backups", s.writer(s.backups))
 	mux.HandleFunc("GET /api/backups/{name}", s.writer(s.backup))
@@ -795,6 +799,38 @@ func (s *server) haAction6(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeResult(w, res)
+}
+
+// logging serves the loggers of one server. Only writers see it: it names the
+// log files of the server.
+func (s *server) logging(v6 bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		logging, err := s.mgr.Logging(r.Context(), r.PathValue("name"), v6)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, logging)
+	}
+}
+
+func (s *server) updateLogging(v6 bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Loggers []manager.Logger `json:"loggers"`
+			Save    bool             `json:"save"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodySize)).Decode(&in); err != nil {
+			writeJSON(w, http.StatusBadRequest, errorBody{Error: "cannot read request"})
+			return
+		}
+		res, err := s.mgr.UpdateLogging(r.Context(), user(r), r.PathValue("name"), v6, in.Loggers, in.Save)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeResult(w, res)
+	}
 }
 
 func (s *server) syncServer6(w http.ResponseWriter, r *http.Request) {

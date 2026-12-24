@@ -87,6 +87,16 @@ func (m *Manager) serversOf(v6 bool) []server {
 	return m.servers()
 }
 
+// serverNamed finds a server of a family by name.
+func (m *Manager) serverNamed(name string, v6 bool) (server, error) {
+	servers := m.serversOf(v6)
+	i := slices.IndexFunc(servers, func(s server) bool { return s.name == name })
+	if i < 0 {
+		return server{}, ErrNotFound
+	}
+	return servers[i], nil
+}
+
 // label names a server in messages; kea-dhcp6 servers share the names of the
 // kea-dhcp4 ones.
 func label(name string, v6 bool) string {

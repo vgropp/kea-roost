@@ -36,6 +36,8 @@ const (
 	classBody    = `{"name":"voip","test":"option[60].hex == 'phone'","options":[{"name":"domain-name-servers","data":"192.0.2.3"}]}`
 	optionsBody  = `{"options":[{"name":"domain-name-servers","data":"192.0.2.55"}]}`
 	options6Body = `{"options":[{"name":"dns-servers","data":"fd00:db8:1::3"}]}`
+	loggingBody  = `{"loggers":[{"name":"kea-dhcp4","severity":"DEBUG","debugLevel":10}]}`
+	logging6Body = `{"loggers":[{"name":"kea-dhcp6.packets","severity":"DEBUG","debugLevel":40}],"save":true}`
 )
 
 var apiReads = []apiCase{
@@ -49,6 +51,8 @@ var apiReads = []apiCase{
 	{route: "GET /api/dhcp6/reservations"},
 	{route: "GET /api/dhcp6/subnets"},
 	{route: "GET /api/dhcp6/servers"},
+	{route: "GET /api/dhcp6/servers/{name}/logging", path: "/api/dhcp6/servers/standby/logging"},
+	{route: "GET /api/servers/{name}/logging", path: "/api/servers/primary/logging"},
 	{route: "GET /api/dhcp6/clients/{ip}", path: "/api/dhcp6/clients/fd00:db8:1::1000"},
 	{route: "POST /api/dhcp6/reservations/check", body: new6Body},
 	{route: "POST /api/dhcp6/subnets/{subnet}/check", path: "/api/dhcp6/subnets/1/check", body: subnet6Body},
@@ -80,6 +84,7 @@ var apiWrites = []apiCase{
 	{route: "POST /api/config/write"},
 	{route: "POST /api/servers/{name}/sync", path: "/api/servers/standby/sync"},
 	{route: "POST /api/servers/{name}/ha/{action}", path: "/api/servers/primary/ha/maintenance"},
+	{route: "PUT /api/servers/{name}/logging", path: "/api/servers/standby/logging", body: loggingBody},
 	{route: "POST /api/dhcp6/reservations", body: new6Body},
 	{route: "PUT /api/dhcp6/reservations/{subnet}/{type}/{id}", path: "/api/dhcp6/reservations/1/duid/" + printerDUID, body: `{"addresses":["fd00:db8:1::11"],"hostname":"printer"}`},
 	{route: "DELETE /api/dhcp6/reservations/{subnet}/{type}/{id}", path: "/api/dhcp6/reservations/1/duid/" + printerDUID},
@@ -88,6 +93,7 @@ var apiWrites = []apiCase{
 	{route: "PUT /api/dhcp6/options/global", body: options6Body},
 	{route: "POST /api/dhcp6/servers/{name}/sync", path: "/api/dhcp6/servers/standby/sync"},
 	{route: "POST /api/dhcp6/servers/{name}/ha/{action}", path: "/api/dhcp6/servers/primary/ha/maintenance"},
+	{route: "PUT /api/dhcp6/servers/{name}/logging", path: "/api/dhcp6/servers/primary/logging", body: logging6Body},
 	{route: "PUT /api/settings", body: `{}`},
 	{route: "POST /api/findings/hide", body: `{"rule":"setting-global","target":"192.0.2.20","hidden":true}`},
 }
@@ -301,7 +307,7 @@ func TestNoFailureOfKeaIsHidden(t *testing.T) {
 	}
 	for i, c := range slices.Concat(apiReads, apiWrites) {
 		write := i >= len(apiReads)
-		if write && strings.HasSuffix(c.route, "/options/global") {
+		if write && (strings.HasSuffix(c.route, "/options/global") || strings.HasSuffix(c.route, "/logging")) {
 			continue // waits long for HA after a failure; the tests of package manager shorten that
 		}
 		a.reset()

@@ -75,6 +75,36 @@ function errorNote(err) {
   return h('div', { class: 'notes' }, h('div', { class: 'note crit' }, 'Error: ' + err.message));
 }
 
+// problemNotes lists what the server refused, one note per problem.
+function problemNotes(err) {
+  return h('div', { class: 'notes' }, (err.problems || [err.message]).map(p => h('div', { class: 'note crit' }, p)));
+}
+
+// confirmReload asks before a change that reloads whole configurations with
+// config-set, and runs it. back returns to the form with what was entered.
+function confirmReload({ title, warning, details, back, label, busy, wait, path, body, reload }) {
+  const error = h('div');
+  const backButton = h('button', { onclick: back }, 'Back');
+  // the buttons say that it takes a while and cannot start it twice
+  const apply = h('button', { class: 'danger solid', onclick: async () => {
+    backButton.disabled = apply.disabled = true;
+    apply.textContent = busy;
+    error.replaceChildren(wait ? h('p', { class: 'muted' }, wait) : '');
+    try {
+      showResult(await api('PUT', path, body), reload);
+    } catch (err) {
+      error.replaceChildren(problemNotes(err));
+      backButton.disabled = apply.disabled = false;
+      apply.textContent = label;
+    }
+  } }, label);
+  // nothing is applied before the operator has read what config-set does
+  showDialog(h('h2', {}, title),
+    h('div', { class: 'notes' }, h('div', { class: 'note warn' }, warning), details.map(n => h('div', { class: 'note' }, n))),
+    error,
+    h('div', { class: 'dialog-actions' }, backButton, apply));
+}
+
 // Table with search, filters and sorting. Data stays in the browser, so typing
 // does not trigger a lease4-get-all on every key press.
 // A clipped cell opens on click: the whole value shows and is selected, ready to
@@ -297,27 +327,30 @@ pages.dashboard = () => {
   load();
 };
 
-function recentLeases(leases, reload) {
-  const notice = h('div');
-  // Last contact shows why a lease is listed.
-  const columns = leaseColumns();
-  columns.splice(5, 0, {
+// The dashboard shows when a lease was last renewed, and leaves out the subnet,
+// which the address tells, and the expiry time, which Remaining shows on hover,
+// so that its tables fit a usual screen. The lease pages show all of it.
+/** @param {Column[]} columns */
+function dashboardColumns(columns) {
+  const shown = columns.filter(c => !['subnet', 'subnetId', 'expires'].includes(c.key));
+  const before = shown.findIndex(c => c.key === 'wifi');
+  shown.splice(before < 0 ? shown.length : before, 0, {
     key: 'started', label: 'Last contact', class: 'mono', sort: r => -new Date(r.started).getTime(),
     render: r => h('span', { title: fmtTime(r.started) }, fmtAge(r.started)),
   });
-  const table = dataTable({ columns, plain: true, empty: 'No leases', actions: leaseActions(reload, notice) });
+  return shown;
+}
+
+function recentLeases(leases, reload) {
+  const notice = h('div');
+  const table = dataTable({ columns: dashboardColumns(leaseColumns()), plain: true, empty: 'No leases', actions: leaseActions(reload, notice) });
   table.setRows(leases);
   return h('div', {}, notice, table.el);
 }
 
 function recentLeases6(leases, reload) {
   const notice = h('div');
-  const columns = lease6Columns();
-  columns.splice(6, 0, {
-    key: 'started', label: 'Last contact', class: 'mono', sort: r => -new Date(r.started).getTime(),
-    render: r => h('span', { title: fmtTime(r.started) }, fmtAge(r.started)),
-  });
-  const table = dataTable({ columns, plain: true, empty: 'No IPv6 leases', actions: lease6Actions(reload, notice) });
+  const table = dataTable({ columns: dashboardColumns(lease6Columns()), plain: true, empty: 'No IPv6 leases', actions: lease6Actions(reload, notice) });
   table.setRows(leases);
   return h('div', {}, notice, table.el);
 }
@@ -363,7 +396,7 @@ function leaseColumns() {
       { key: 'subnetId', label: 'Subnet', class: 'mono', render: r => String(r.subnetId) },
       { key: 'state', label: 'Status', render: r => state(leaseStateKind[r.state] || 'warn', r.state) },
       { key: 'expires', label: 'Expires', class: 'mono', render: r => h('span', { title: fmtTime(r.expires) }, fmtShort(r.expires)) },
-      { key: 'remaining', label: 'Remaining', class: 'mono', render: r => fmtDuration(r.remaining) },
+      { key: 'remaining', label: 'Remaining', class: 'mono', render: r => h('span', { title: fmtTime(r.expires) }, fmtDuration(r.remaining)) },
   ];
 }
 
@@ -886,7 +919,7 @@ function lease6Columns() {
         : state(leaseStateKind[r.state] || 'warn', r.state),
     },
     { key: 'expires', label: 'Expires', class: 'mono', render: r => h('span', { title: fmtTime(r.expires) }, fmtShort(r.expires)) },
-    { key: 'remaining', label: 'Remaining', class: 'mono', render: r => fmtDuration(r.remaining) },
+    { key: 'remaining', label: 'Remaining', class: 'mono', render: r => h('span', { title: fmtTime(r.expires) }, fmtDuration(r.remaining)) },
   ];
 }
 
@@ -1040,7 +1073,7 @@ function reservation6Dialog(subnets, existing, reload, prefill = {}) {
       try {
         showResult(await api(existing ? 'PUT' : 'POST', path, body), reload);
       } catch (err) {
-        error.replaceChildren(h('div', { class: 'notes' }, (err.problems || [err.message]).map(p => h('div', { class: 'note crit' }, p))));
+        error.replaceChildren(problemNotes(err));
         save.disabled = false;
       }
     },
@@ -1232,35 +1265,20 @@ function globalOptionsDialog(g, path, reload) {
   const names = 'global-option-names';
   const list = h('div', {});
   g.options.forEach(o => optionRow(list, o, names));
-  const error = h('div');
   const save = h('button', { class: 'primary', type: 'submit' }, 'Save');
   showDialog(h('form', {
     onsubmit: event => {
       event.preventDefault();
       const body = { options: readRows(list).filter(o => o.name || o.code) };
-      // back to the form, with what was entered
-      const back = h('button', { onclick: () => globalOptionsDialog({ ...g, options: body.options }, path, reload) }, 'Back');
-      // the servers reload one after the other and HA settles in between, which
-      // takes a while: the buttons say so and cannot start it twice
-      const apply = h('button', { class: 'danger solid', onclick: async () => {
-        back.disabled = apply.disabled = true;
-        apply.textContent = 'Reloading the servers…';
-        error.replaceChildren(h('p', { class: 'muted' }, 'Each server reloads in turn and Kea Roost waits for HA to settle, which can take a minute.'));
-        try {
-          showResult(await api('PUT', path, body), reload);
-        } catch (err) {
-          error.replaceChildren(h('div', { class: 'notes' }, (err.problems || [err.message]).map(p => h('div', { class: 'note crit' }, p))));
-          back.disabled = apply.disabled = false;
-          apply.textContent = 'Reload and save';
-        }
-      } }, 'Reload and save');
-      // nothing is applied before the operator has read what config-set does
-      showDialog(h('h2', {}, 'Reload the whole configuration?'),
-        h('div', { class: 'notes' },
-          h('div', { class: 'note warn' }, 'Kea has no command for global options, so Kea Roost sends the whole configuration with config-set, to the primary first and then to each peer. Each server reloads completely: it answers no DHCP request for a few seconds, and an HA pair synchronizes its leases again. Leases and reservations stay.'),
-          g.notes.map(n => h('div', { class: 'note' }, n))),
-        error,
-        h('div', { class: 'dialog-actions' }, back, apply));
+      confirmReload({
+        title: 'Reload the whole configuration?',
+        warning: 'Kea has no command for global options, so Kea Roost sends the whole configuration with config-set, to the primary first and then to each peer. Each server reloads completely: it answers no DHCP request for a few seconds, and an HA pair synchronizes its leases again. Leases and reservations stay.',
+        details: g.notes,
+        back: () => globalOptionsDialog({ ...g, options: body.options }, path, reload),
+        label: 'Reload and save', busy: 'Reloading the servers…',
+        wait: 'Each server reloads in turn and Kea Roost waits for HA to settle, which can take a minute.',
+        path, body, reload,
+      });
     },
   },
     h('h2', {}, 'Edit global options'),
@@ -1268,7 +1286,6 @@ function globalOptionsDialog(g, path, reload) {
     h('datalist', { id: names }, g.suggestions.map(n => h('option', { value: n }))),
     list,
     h('div', {}, h('button', { type: 'button', class: 'small', onclick: () => optionRow(list, {}, names) }, 'Add option')),
-    error,
     h('div', { class: 'dialog-actions' }, h('button', { type: 'button', onclick: closeDialog }, 'Cancel'), save)));
 }
 
@@ -1314,7 +1331,7 @@ function classDialog(existing, reload) {
           ? await api('PUT', 'classes/' + encodeURIComponent(existing.name), body)
           : await api('POST', 'classes', body), reload);
       } catch (err) {
-        error.replaceChildren(h('div', { class: 'notes' }, (err.problems || [err.message]).map(p => h('div', { class: 'note crit' }, p))));
+        error.replaceChildren(problemNotes(err));
         save.disabled = false;
       }
     },
@@ -1647,13 +1664,16 @@ const HA_ACTIONS = {
 };
 
 // base is servers for kea-dhcp4 and dhcp6/servers for kea-dhcp6.
-function haButtons(s, reload, base) {
-  if (!s.ha || !meta.writable) return null;
-  const path = action => `${base}/${encodeURIComponent(s.name)}/ha/${action}`;
-  return h('div', { class: 'ha-actions' }, s.ha.actions.map(a => h('button', {
+// The actions of a server card: its HA actions and its logging.
+function serverActions(s, reload, base, family) {
+  if (!meta.writable) return null;
+  const path = action => `${base}/${encodeURIComponent(s.name)}/${action}`;
+  const ha = (s.ha?.actions ?? []).map(a => h('button', {
     onclick: () => confirmDialog(HA_ACTIONS[a].label + ': ' + s.name, HA_ACTIONS[a].text(s), HA_ACTIONS[a].label,
-      async () => showResult(await api('POST', path(a)), reload)),
-  }, HA_ACTIONS[a].label)));
+      async () => showResult(await api('POST', path('ha/' + a)), reload)),
+  }, HA_ACTIONS[a].label));
+  const logging = s.reachable ? h('button', { onclick: () => openLogging(s.name, path('logging'), family, reload) }, 'Logging') : null;
+  return ha.length || logging ? h('div', { class: 'card-actions' }, ha, logging) : null;
 }
 
 const HA_STATE_KIND = {
@@ -1838,7 +1858,7 @@ function serverCard(s, row, several, reload, base, family) {
       several && ['Configuration', serverState(s)],
     ]),
     s.error ? h('div', { class: 'note crit' }, s.error) : null,
-    haButtons(s, reload, base),
+    serverActions(s, reload, base, family),
     s.differences.length ? h('ul', { class: 'steps' }, s.differences.map(d => h('li', {},
       state(d.change === 'extra' ? 'crit' : 'warn', changeText[d.change]),
       h('span', { class: 'detail' }, `${d.kind} ${d.target}${d.manual ? ' (fix in the configuration file)' : ''}`)))) : null,
@@ -1848,6 +1868,81 @@ function serverCard(s, row, several, reload, base, family) {
         `Make ${s.name} match the primary? ${syncable.length} entries change${removed ? `, ${removed} of them are deleted on ${s.name}` : ''}.`, 'Copy',
         async () => showResult(await api('POST', `${base}/${encodeURIComponent(s.name)}/sync`), reload)),
     }, 'Copy from primary') : null);
+}
+
+const LOG_SEVERITIES = ['FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG'];
+
+async function openLogging(name, path, family, reload) {
+  try {
+    const g = await api('GET', path);
+    loggingDialog({ ...g, running: g.loggers, name, family, save: false }, path, reload);
+  } catch (err) {
+    showDialog(h('h2', {}, 'Logging of ' + name), errorNote(err),
+      h('div', { class: 'dialog-actions' }, h('button', { onclick: closeDialog }, 'Close')));
+  }
+}
+
+// sameLoggers compares names, severities and debug levels, in any order.
+function sameLoggers(a, b) {
+  const keys = list => list.map(l => `${l.name} ${l.severity} ${l.severity === 'DEBUG' ? l.debugLevel : 0}`).sort().join('\n');
+  return keys(a) === keys(b);
+}
+
+// One logger: its name, severity and debug level. Where it writes is only shown.
+function loggerRow(list, l, names) {
+  const name = h('input', { class: 'mono-input', required: true, placeholder: 'kea-dhcp4.packets', 'aria-label': 'Logger name', value: l.name || '', list: names });
+  const severity = h('select', { 'aria-label': 'Severity' }, LOG_SEVERITIES.map(v => h('option', { value: v }, v)));
+  severity.value = l.severity || 'INFO';
+  const level = h('input', { type: 'number', min: 0, max: 99, class: 'mono-input', 'aria-label': 'Debug level', title: 'Debug level, 0 to 99: the higher, the more detail', value: String(l.debugLevel ?? 0) });
+  const debugOnly = () => { level.disabled = severity.value !== 'DEBUG'; };
+  severity.addEventListener('change', debugOnly);
+  debugOnly();
+  const output = h('span', { class: 'muted mono logger-output', title: 'Output' }, l.output || (l.name ? 'default' : 'as the main logger'));
+  const row = h('div', { class: 'logger-row' }, name, severity, level, output, h('button', { type: 'button', class: 'small', 'aria-label': 'Remove logger', onclick: () => row.remove() }, '×'));
+  rowReaders.set(row, () => ({ name: name.value.trim(), severity: severity.value, debugLevel: Number(level.value) || 0, output: l.output }));
+  list.append(row);
+}
+
+// The loggers of one server. Kea has no command for them, so a change reloads the
+// server with config-set; it goes to the configuration file only when asked for.
+function loggingDialog(g, path, reload) {
+  const names = 'logger-names';
+  const list = h('div', {});
+  g.loggers.forEach(l => loggerRow(list, l, names));
+  const save = h('input', { type: 'checkbox', checked: g.save });
+  const blocked = g.blockers.length > 0;
+  const title = ['Logging of ', g.name, familyTag(g.family)];
+  showDialog(h('form', {
+    onsubmit: event => {
+      event.preventDefault();
+      const body = { loggers: readRows(list), save: save.checked };
+      // Kea already logs like this since a change that was not saved
+      if (body.save && sameLoggers(g.running, body.loggers)) {
+        confirmDialog('Save logging of ' + g.name, 'Kea already logs like this. Write it to the configuration file, without a reload?', 'Save',
+          async () => showResult(await api('PUT', path, body), reload));
+        return;
+      }
+      confirmReload({
+        title: `Reload ${g.name}?`,
+        warning: `Kea has no command for its logging, so Kea Roost sends the whole configuration of ${g.name} with config-set. The server reloads completely and answers no DHCP request for a few seconds; an HA partner covers for it. Leases and reservations stay.`,
+        details: [...(body.save ? [] : ['Not saved to the configuration file: after a restart, Kea logs as before. The next change that Kea Roost saves writes these log levels to the file as well.']), ...g.notes],
+        back: () => loggingDialog({ ...g, loggers: body.loggers, save: body.save }, path, reload),
+        label: 'Reload', busy: 'Reloading the server…', wait: 'Kea Roost waits for HA to settle after the reload.',
+        path, body, reload,
+      });
+    },
+  },
+    h('h2', {}, title),
+    h('p', { class: 'muted' }, 'Severity from FATAL to DEBUG; with DEBUG, the debug level from 0 to 99 adds detail. A logger below the main one, such as .packets or .leases, only logs its part. A new logger writes where the main logger writes.'),
+    blocked ? h('div', { class: 'notes' }, g.blockers.map(b => h('div', { class: 'note warn' }, b))) : null,
+    h('datalist', { id: names }, g.suggestions.map(n => h('option', { value: n }))),
+    list,
+    g.loggers.length ? null : h('p', { class: 'muted' }, 'No loggers: Kea logs at INFO to its standard output.'),
+    h('div', {}, h('button', { type: 'button', class: 'small', onclick: () => loggerRow(list, { name: '', severity: 'DEBUG' }, names) }, 'Add logger')),
+    h('label', { class: 'check' }, save, 'Save to the configuration file; otherwise it lasts until Kea restarts'),
+    h('div', { class: 'dialog-actions' }, h('button', { type: 'button', onclick: closeDialog }, 'Cancel'),
+      h('button', { class: 'primary', type: 'submit', disabled: blocked }, 'Save'))));
+  dialog.classList.add('wide');
 }
 
 const SEVERITY_KIND = { info: 'neutral', ok: 'ok', warn: 'warn', crit: 'crit' };

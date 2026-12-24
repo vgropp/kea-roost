@@ -166,28 +166,34 @@ func (m *Manager) globalsUnchanged(ctx context.Context, servers []server, v6 boo
 	return true
 }
 
+// reloadState reads the configuration section of a server and says what keeps
+// it from reloading with config-set. The section is nil when it cannot be read.
+func reloadState(ctx context.Context, s server, v6 bool) (map[string]any, []string) {
+	var blockers []string
+	// a reload is only ridden out from a steady HA state
+	status, err := s.client.Status(ctx)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("%s does not answer: %v", label(s.name, v6), err)}
+	}
+	if state := unsettledHA(status); state != "" {
+		blockers = append(blockers, fmt.Sprintf("HA of %s is in the state %s. Wait until it is back to normal.", label(s.name, v6), state))
+	}
+	config, err := s.client.ConfigGet(ctx)
+	if err != nil {
+		return nil, append(blockers, fmt.Sprintf("%s does not answer: %v", label(s.name, v6), err))
+	}
+	section, err := configSection(config, v6)
+	if err != nil {
+		return nil, append(blockers, fmt.Sprintf("%s: %v", label(s.name, v6), err))
+	}
+	return section, blockers
+}
+
 func (m *Manager) globalBlockers(ctx context.Context, servers []server, v6 bool) []string {
 	blockers := []string{}
 	for _, s := range servers {
-		// each server reloads in turn, which an HA pair only rides out from a steady state
-		status, err := s.client.Status(ctx)
-		if err != nil {
-			blockers = append(blockers, fmt.Sprintf("%s does not answer: %v", label(s.name, v6), err))
-			continue
-		}
-		if state := unsettledHA(status); state != "" {
-			blockers = append(blockers, fmt.Sprintf("HA of %s is in the state %s. Wait until it is back to normal.", label(s.name, v6), state))
-		}
-		config, err := s.client.ConfigGet(ctx)
-		if err != nil {
-			blockers = append(blockers, fmt.Sprintf("%s does not answer: %v", label(s.name, v6), err))
-			continue
-		}
-		section, err := configSection(config, v6)
-		if err != nil {
-			blockers = append(blockers, fmt.Sprintf("%s: %v", label(s.name, v6), err))
-			continue
-		}
+		section, problems := reloadState(ctx, s, v6)
+		blockers = append(blockers, problems...)
 		// the form names options by name or code only, which would mix up spaces
 		list, _ := section["option-data"].([]any)
 		for _, item := range list {
@@ -314,78 +320,100 @@ func (m *Manager) UpdateGlobalOptions(ctx context.Context, user string, v6 bool,
 		backupReason: "global-options",
 		warnings:     append([]string{"Kea reloaded its whole configuration: each server answered no DHCP request for a moment, and an HA pair synchronized its leases again."}, notes...),
 		mutate: func(ctx context.Context, k *kea.Client) error {
-			config, err := k.ConfigGet(ctx)
-			if err != nil {
-				return err
-			}
-			if kept, err = countHosts(ctx, k, config, v6); err != nil {
-				return fmt.Errorf("cannot count the reservations: %w", err)
-			}
-			var doc map[string]json.RawMessage
-			if err := json.Unmarshal(config, &doc); err != nil {
-				return err
-			}
-			section, err := configSection(config, v6)
-			if err != nil {
-				return err
-			}
-			previous, _ := section["option-data"].([]any)
-			known := make([]map[string]any, 0, len(previous))
-			for _, item := range previous {
-				if o, ok := item.(map[string]any); ok {
-					known = append(known, o)
+			var err error
+			kept, err = reloadWith(ctx, k, v6, skip[k], func(section map[string]any) {
+				previous, _ := section["option-data"].([]any)
+				known := make([]map[string]any, 0, len(previous))
+				for _, item := range previous {
+					if o, ok := item.(map[string]any); ok {
+						known = append(known, o)
+					}
 				}
-			}
-			section["option-data"] = mergeOptions(known, in)
-			if doc[sectionName(v6)], err = json.Marshal(section); err != nil {
-				return err
-			}
-			// config-get answers with a hash of the configuration, which is no part of it
-			delete(doc, "hash")
-			next, err := json.Marshal(doc)
-			if err != nil {
-				return err
-			}
-			if !skip[k] {
-				if err := k.ConfigTest(ctx, next); err != nil {
-					return fmt.Errorf("config-test: %w", err)
-				}
-			}
-			return k.ConfigSet(ctx, next)
+				section["option-data"] = mergeOptions(known, in)
+			})
+			return err
 		},
 		verify: func(ctx context.Context, k *kea.Client) error {
-			config, err := k.ConfigGet(ctx)
-			if err != nil {
-				return err
-			}
-			section, err := configSection(config, v6)
-			if err != nil {
-				return err
-			}
-			got := globalOptions(section)
-			for _, want := range in {
-				if !slices.ContainsFunc(got, func(o ReservationOption) bool {
-					return (want.Name != "" && o.Name == want.Name || want.Code != 0 && o.Code == want.Code) &&
-						slices.Equal(splitOption(o.Data), splitOption(want.Data))
-				}) {
-					return fmt.Errorf("option %s is not %q in Kea", want.Name, want.Data)
+			return verifyReload(ctx, k, v6, kept, func(section map[string]any) error {
+				got := globalOptions(section)
+				for _, want := range in {
+					if !slices.ContainsFunc(got, func(o ReservationOption) bool {
+						return (want.Name != "" && o.Name == want.Name || want.Code != 0 && o.Code == want.Code) &&
+							slices.Equal(splitOption(o.Data), splitOption(want.Data))
+					}) {
+						return fmt.Errorf("option %s is not %q in Kea", want.Name, want.Data)
+					}
 				}
-			}
-			if len(got) != len(in) {
-				return fmt.Errorf("there are %d global options in Kea instead of %d", len(got), len(in))
-			}
-			after, err := countHosts(ctx, k, config, v6)
-			if err != nil {
-				return err
-			}
-			if after < kept {
-				return fmt.Errorf("the server held %d reservations before and %d after the change", kept, after)
-			}
-			// the next server reloads only once this one serves normally again, so an
-			// HA pair never has both partners reloading at once
-			return waitForHA(ctx, k)
+				if len(got) != len(in) {
+					return fmt.Errorf("there are %d global options in Kea instead of %d", len(got), len(in))
+				}
+				return nil
+			})
 		},
 	}), nil
+}
+
+// reloadWith changes the configuration section of a server with edit and
+// reloads the whole configuration with config-set, after config-test unless
+// skipTest. It returns how many reservations the server held before.
+func reloadWith(ctx context.Context, k *kea.Client, v6, skipTest bool, edit func(section map[string]any)) (kept int, err error) {
+	config, err := k.ConfigGet(ctx)
+	if err != nil {
+		return kept, err
+	}
+	if kept, err = countHosts(ctx, k, config, v6); err != nil {
+		return 0, fmt.Errorf("cannot count the reservations: %w", err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(config, &doc); err != nil {
+		return kept, err
+	}
+	section, err := configSection(config, v6)
+	if err != nil {
+		return kept, err
+	}
+	edit(section)
+	if doc[sectionName(v6)], err = json.Marshal(section); err != nil {
+		return kept, err
+	}
+	// config-get answers with a hash of the configuration, which is no part of it
+	delete(doc, "hash")
+	next, err := json.Marshal(doc)
+	if err != nil {
+		return kept, err
+	}
+	if !skipTest {
+		if err := k.ConfigTest(ctx, next); err != nil {
+			return kept, fmt.Errorf("config-test: %w", err)
+		}
+	}
+	return kept, k.ConfigSet(ctx, next)
+}
+
+// verifyReload checks a server after reloadWith: check gets the new
+// configuration section, no reservation may be lost, and HA must settle.
+func verifyReload(ctx context.Context, k *kea.Client, v6 bool, kept int, check func(section map[string]any) error) error {
+	config, err := k.ConfigGet(ctx)
+	if err != nil {
+		return err
+	}
+	section, err := configSection(config, v6)
+	if err != nil {
+		return err
+	}
+	if err := check(section); err != nil {
+		return err
+	}
+	after, err := countHosts(ctx, k, config, v6)
+	if err != nil {
+		return err
+	}
+	if after < kept {
+		return fmt.Errorf("the server held %d reservations before and %d after the change", kept, after)
+	}
+	// the next server reloads only once this one serves normally again, so an
+	// HA pair never has both partners reloading at once
+	return waitForHA(ctx, k)
 }
 
 // haSettled reports an HA state a server can reload from and should come back
