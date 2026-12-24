@@ -304,6 +304,8 @@ type change struct {
 	// precheck, if set, runs before any server is touched; a problem it reports
 	// leaves everything as it was.
 	precheck func(context.Context, []server) string
+	// temporary leaves out config-write: the change lasts until Kea restarts.
+	temporary bool
 }
 
 func (m *Manager) run(ctx context.Context, c change) *Result {
@@ -340,9 +342,13 @@ func (m *Manager) runOn(ctx context.Context, servers []server, c change) *Result
 		}
 		return m.finish(c, res)
 	}
-	res.Message = "Change applied, saved and verified."
+	outcome := "applied, saved and verified"
+	if c.temporary {
+		outcome = "applied and verified, but not saved: it lasts until Kea restarts"
+	}
+	res.Message = "Change " + outcome + "."
 	if len(done) > 1 {
-		res.Message = fmt.Sprintf("Change applied, saved and verified on %s.", strings.Join(done, ", "))
+		res.Message = fmt.Sprintf("Change %s on %s.", outcome, strings.Join(done, ", "))
 	}
 	return m.finish(c, res)
 }
@@ -450,12 +456,16 @@ func (m *Manager) applyOn(ctx context.Context, s server, c change, res *Result) 
 		return StatusFailed, "Kea rejected the change: " + err.Error()
 	}
 
-	if !step("Persist (config-write)", s.client.ConfigWrite(ctx)) {
+	if !c.temporary && !step("Persist (config-write)", s.client.ConfigWrite(ctx)) {
 		return StatusPartial, "The change is active but NOT saved and will be lost when Kea restarts. Trigger the save again."
 	}
 
 	if !step("Verify result", c.verify(ctx, s.client)) {
-		return StatusPartial, "The change was saved, but verification failed. Please check the current state."
+		done := "saved"
+		if c.temporary {
+			done = "applied"
+		}
+		return StatusPartial, "The change was " + done + ", but verification failed. Please check the current state."
 	}
 	return StatusOK, ""
 }

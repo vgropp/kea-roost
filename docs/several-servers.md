@@ -27,8 +27,8 @@ configuration file the Kea user can write, see [Kea configuration](kea-configura
 - While the primary is down, pages show the data of the first peer that answers, and
   changes are refused.
 
-Settings outside of reservations, classes and subnets, such as global options, are
-neither compared nor copied.
+Settings outside of reservations, classes and subnets, such as global options and
+loggers, are neither compared nor copied.
 
 ## Servers page
 
@@ -45,6 +45,8 @@ One card per server with its state, version, HA state and what differs from the 
 - **HA actions:** start and end maintenance, sync leases, reset and continue, as the HA
   state allows. Maintenance needs both servers in the list. Every action goes to the
   audit log.
+- **Logging:** severity and debug level of the loggers of this one server, until Kea
+  restarts or saved to its file. See [Logging](kea-configuration.md#logging).
 
 The dashboard lists every server; with a single one, the page shows only its state.
 

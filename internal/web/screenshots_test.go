@@ -170,6 +170,19 @@ func TestScreenshots(t *testing.T) {
 	b.do(chromedp.Navigate(b.url + "/#/servers"))
 	b.poll(`document.querySelectorAll('.server-card').length === 4 && document.querySelectorAll('.ha-link').length === 2 && document.body.innerText.includes(' difference')`)
 	shot("servers")
+	b.fake.Lock()
+	output := func(dest string) []any { return []any{map[string]any{"output": dest}} }
+	b.fake.Config["loggers"] = []any{
+		map[string]any{"name": "kea-dhcp4", "severity": "INFO", "output-options": output("syslog")},
+		map[string]any{"name": "kea-dhcp4.leases", "severity": "DEBUG", "debuglevel": 45, "output-options": output("/var/log/kea/leases.log")},
+		map[string]any{"name": "kea-dhcp4.packets", "severity": "WARN", "output-options": output("syslog")},
+	}
+	b.fake.Unlock()
+	b.exec(`[...document.querySelectorAll('.server-card')].find(c => c.querySelector('h3').textContent.startsWith('primary'))
+		.querySelectorAll('button').forEach(x => x.textContent === 'Logging' && x.click())`)
+	b.poll(`document.querySelectorAll('dialog .logger-row').length === 3`)
+	shot("logging")
+	b.exec(`[...document.querySelectorAll('dialog button')].find(x => x.textContent === 'Cancel').click()`)
 	b.do(chromedp.Navigate(b.url + "/#/settings"))
 	b.poll(`document.querySelector('input[name="reviewDays"]') !== null`)
 	shot("settings")

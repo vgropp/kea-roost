@@ -79,6 +79,40 @@ The configuration sent back holds what `config-get` returned, including the pass
 of databases and hooks in plain text, as Kea 3.0 reports them. Global options in
 another option space, such as vendor options, cannot be edited here.
 
+## Logging
+
+The severity and debug level of Kea's loggers are set per server, under **Logging** on
+its card on the Servers page, for DHCPv4 and DHCPv6 separately. The dialog lists the
+loggers of the server with where they write. Admins can change their severity from
+`FATAL` to `DEBUG` and, with `DEBUG`, the debug level from 0 to 99. They can also add
+a logger such as `kea-dhcp4.packets` or `kea-dhcp4.leases`, or remove one. Where a
+logger writes is never changed: a new logger writes where the main logger
+`kea-dhcp4` or `kea-dhcp6` writes, and without any logger Kea logs at `INFO` to its
+standard output.
+
+![Logging dialog of a server with three loggers, their severity, debug level and output](screenshots/logging.png)
+
+```json
+"loggers": [
+  { "name": "kea-dhcp4", "severity": "INFO", "output-options": [ { "output": "syslog" } ] },
+  { "name": "kea-dhcp4.packets", "severity": "DEBUG", "debuglevel": 50,
+    "output-options": [ { "output": "syslog" } ] }
+]
+```
+
+Kea has no command to change its logging at run time, so this works like the
+[global options](#global-options): the server reloads its whole configuration with
+`config-set`, answers no DHCP request for a few seconds, and only that server
+reloads. The same rules for `config-test` and HA states apply.
+
+By default the change is not saved: after a restart Kea logs as its file says,
+which suits a short look at the debug output. Tick *Save to the configuration file*
+to keep it. A later change that Kea Roost saves, such as a new reservation, writes
+the running configuration and thus the temporary log levels to the file as well. A
+logger name that Kea does not use is accepted, but logs nothing; the result warns
+about names Kea Roost does not know. The audit log marks temporary changes with
+`(not saved)`.
+
 ## Client classes
 
 Classes are edited on the Client classes page: their options, their `test` and

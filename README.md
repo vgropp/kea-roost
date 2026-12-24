@@ -43,6 +43,8 @@ lease into a static DHCP reservation in two clicks.
 - **[Address map](docs/address-map.md):** every address at a glance, and the free ranges.
 - **[Several Kea servers and HA](docs/several-servers.md):** every change reaches all servers,
   differences show up, and HA can be operated: maintenance, sync, reset. For IPv4 and IPv6.
+- **[Log levels](docs/kea-configuration.md#logging):** severity and debug level of Kea's
+  loggers per server, for a quick look until the next restart or saved to the file.
 - **[Diagnostics](docs/diagnostics.md):** why a client gets its address, health of all servers,
   DHCP traffic, and a review of the configuration against the real network.
 - **[Devices](docs/devices.md):** everything on the network, with
