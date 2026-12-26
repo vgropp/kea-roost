@@ -745,8 +745,9 @@ func (m *Manager) Dashboard(ctx context.Context) *Dashboard {
 		d.Server.Uptime = status.Uptime
 		d.HA, d.HAWarnings = m.haViews(ctx, src.client, status)
 		d.Warnings = append(d.Warnings, d.HAWarnings...)
-		if status.Sockets.Status != "" && status.Sockets.Status != "ready" {
-			d.Warnings = append(d.Warnings, Warning{SeverityCrit, "DHCP sockets: " + status.Sockets.Status})
+		// a harmless state is only a hint on the Health page
+		if severity, detail := socketState(ctx, src.client, status); severity == SeverityCrit {
+			d.Warnings = append(d.Warnings, Warning{severity, "DHCP sockets: " + detail})
 		}
 		d.Server.Version, err = src.client.Version(ctx)
 		if err != nil {

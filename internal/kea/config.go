@@ -307,6 +307,25 @@ func AdditionalClasses(config json.RawMessage, subnetID int64, ip netip.Addr) ([
 	return out, nil
 }
 
+// Interfaces names the interfaces a server is configured to listen on, without the
+// address an entry may carry. "*" stands for all.
+func Interfaces(config json.RawMessage) []string {
+	type section struct {
+		Config struct {
+			Interfaces []string `json:"interfaces"`
+		} `json:"interfaces-config"`
+	}
+	var doc struct{ Dhcp4, Dhcp6 section }
+	if json.Unmarshal(config, &doc) != nil {
+		return nil
+	}
+	names := slices.Concat(doc.Dhcp4.Config.Interfaces, doc.Dhcp6.Config.Interfaces)
+	for i, name := range names {
+		names[i], _, _ = strings.Cut(name, "/")
+	}
+	return names
+}
+
 // LossyOptions names options config-get reports as binary without a value. Kea
 // shows vendor-encapsulated-options like that even when it has one, and
 // config-write stores what config-get shows, which erases the value on disk.

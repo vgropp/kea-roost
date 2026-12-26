@@ -46,6 +46,12 @@ the list of all checks, with open points first:
 | DHCPv6 | With [IPv6](ipv6.md): every `kea-dhcp6` reachable, its sockets, hooks and HA state |
 | Integrations | arpmonitor and openwrt-ap-dashboard reachable |
 
+Kea sets its socket state when it starts and keeps it. An interface that another program
+creates at that moment, such as one of Docker or a VPN, can leave it at *failed* although
+Kea does not listen there. The check is then only a hint, and the dashboard shows no
+warning. It stays critical when an error is about an interface in `interfaces-config`, when
+that list contains `*`, or when the cause is unclear. A restart of Kea clears the state.
+
 The DHCP traffic shows Discover, Offer, Request and Ack as bars, with counters for NAKs,
 declined addresses, drops, malformed packets, failed allocations and reservation
 conflicts. All of them count since Kea started. Shares are only rated from 50 packets
