@@ -158,6 +158,39 @@ var hookChecks = []struct {
 	{"class-update", "libdhcp_class_cmds", "classes cannot be edited", SeverityInfo},
 }
 
+// interfaceError matches what Kea reports about the state of one interface. Every
+// other error, such as a failed bind, counts as a failure of its own.
+var interfaceError = regexp.MustCompile(`^the interface (\S+) (?:is|has) `)
+
+// socketState grades the DHCP sockets of a server. Kea also reports interfaces it
+// does not listen on when they appear while it starts, and keeps that state until
+// its next start. Only errors that are all of this kind are harmless.
+func socketState(ctx context.Context, client *kea.Client, status *kea.Status) (Severity, string) {
+	sockets := status.Sockets
+	if sockets.Status == "" || sockets.Status == "ready" {
+		return SeverityOK, "ready"
+	}
+	if len(sockets.Errors) == 0 {
+		return SeverityCrit, sockets.Status
+	}
+	detail := sockets.Status + ": " + strings.Join(sockets.Errors, "; ")
+	config, err := client.ConfigGet(ctx)
+	if err != nil {
+		return SeverityCrit, detail
+	}
+	listening := kea.Interfaces(config)
+	if len(listening) == 0 || slices.Contains(listening, "*") {
+		return SeverityCrit, detail
+	}
+	for _, e := range sockets.Errors {
+		match := interfaceError.FindStringSubmatch(e)
+		if match == nil || slices.Contains(listening, match[1]) {
+			return SeverityCrit, detail
+		}
+	}
+	return SeverityInfo, detail + ". Kea is not configured to listen there, and a restart of Kea clears this"
+}
+
 func (m *Manager) serverChecks(ctx context.Context, s server) ([]HealthCheck, *PacketStats, string) {
 	ctx, cancel := context.WithTimeout(ctx, serverCheckTimeout)
 	defer cancel()
@@ -175,11 +208,8 @@ func (m *Manager) serverChecks(ctx context.Context, s server) ([]HealthCheck, *P
 		version = ""
 	}
 	add(SeverityOK, "Reachable", "Kea %s, up for %s", version, readableSeconds(status.Uptime))
-	if status.Sockets.Status != "" && status.Sockets.Status != "ready" {
-		add(SeverityCrit, "DHCP sockets", "%s", status.Sockets.Status)
-	} else {
-		add(SeverityOK, "DHCP sockets", "ready")
-	}
+	severity, detail := socketState(ctx, s.client, status)
+	add(severity, "DHCP sockets", "%s", detail)
 
 	standby := m.haChecks(ctx, s.client, status, add)
 
@@ -268,11 +298,8 @@ func (m *Manager) dhcp6Checks(ctx context.Context, s server) []HealthCheck {
 	}
 	version, _ := s.client.Version(ctx)
 	add(SeverityOK, "Reachable", "Kea %s, up for %s", version, readableSeconds(status.Uptime))
-	if status.Sockets.Status != "" && status.Sockets.Status != "ready" {
-		add(SeverityCrit, "DHCP sockets", "%s", status.Sockets.Status)
-	} else {
-		add(SeverityOK, "DHCP sockets", "ready")
-	}
+	severity, detail := socketState(ctx, s.client, status)
+	add(severity, "DHCP sockets", "%s", detail)
 	m.haChecks(ctx, s.client, status, add)
 	commands, err := s.client.Commands(ctx)
 	if err != nil {

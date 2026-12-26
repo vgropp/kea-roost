@@ -23,6 +23,8 @@ type Server struct {
 	Version string
 	Config  map[string]any
 	HA      []any
+	// Sockets is the socket state of status-get.
+	Sockets map[string]any
 	// DropHostsOnSubnetUpdate acts like a Kea that loses the reservations of a
 	// subnet on subnet-update, which Kea 3.0 does not do.
 	DropHostsOnSubnetUpdate bool
@@ -103,6 +105,7 @@ func New() *Server {
 			"subnet[1].pool[0].total-addresses":    [][]any{{100, "2026-10-30 12:00:00.000000"}},
 			"subnet[1].pool[0].assigned-addresses": [][]any{{42, "2026-10-30 12:00:00.000000"}},
 		},
+		Sockets: map[string]any{"status": "ready"},
 		Fail:    map[string]Failure{},
 		Unknown: map[string]bool{},
 	}
@@ -136,6 +139,7 @@ func New6() *Server {
 		Hosts: []map[string]any{
 			{"subnet-id": 1, "duid": "00:03:00:01:00:00:0c:00:00:01", "ip-addresses": []any{"fd00:db8:1::10"}, "hostname": "printer"},
 		},
+		Sockets: map[string]any{"status": "ready"},
 		Fail:    map[string]Failure{},
 		Unknown: map[string]bool{},
 	}
@@ -316,7 +320,7 @@ func (s *Server) handle(command string, args map[string]any) (int, string, any) 
 		return 0, "", map[string]any{
 			"pid": 4711, "uptime": 86400, "reload": 3600,
 			"high-availability": s.HA,
-			"sockets":           map[string]any{"status": "ready"},
+			"sockets":           s.Sockets,
 		}
 	case "config-get":
 		cfg := map[string]any{}
