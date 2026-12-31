@@ -298,6 +298,11 @@ type ReservationView struct {
 	Lease          *LeaseView   `json:"lease"`
 	// IPv6 is what kea-dhcp6 has for the same MAC, if it is configured.
 	IPv6 *IPv6Ref `json:"ipv6,omitempty"`
+	// Source says where the reservation comes from: SourceConfig for the
+	// configuration file of Kea, which is shown but never changed, or
+	// SourceDatabase for its hosts-database. Empty when Kea Roost only knows the
+	// one source, which is the ordinary case.
+	Source string `json:"source,omitempty"`
 }
 
 // ReservationList is the answer of Reservations.
@@ -306,17 +311,23 @@ type ReservationList struct {
 	Warnings     []Warning         `json:"warnings"`
 }
 
-// allHosts fetches the reservations of every subnet plus the global ones.
+// allHosts fetches the reservations of every subnet plus the global ones. With
+// reservations in the host database both sources come back, because a page that
+// matches reservations to clients has to know about both.
 func (m *Manager) allHosts(ctx context.Context, subnets []kea.Subnet) ([]kea.Host, error) {
-	return hostsOn(ctx, m.source(ctx).client, subnets)
+	list, _, err := m.hostsWithSource(ctx, subnets)
+	if err != nil {
+		return nil, err
+	}
+	hosts := make([]kea.Host, 0, len(list))
+	for _, hs := range list {
+		hosts = append(hosts, hs.host)
+	}
+	return hosts, nil
 }
 
 func hostsOn(ctx context.Context, k *kea.Client, subnets []kea.Subnet) ([]kea.Host, error) {
-	ids := make([]int64, 0, len(subnets))
-	for _, s := range subnets {
-		ids = append(ids, s.ID)
-	}
-	return hostsIn(ctx, k, ids)
+	return hostsIn(ctx, k, subnetIDs4(subnets))
 }
 
 // hostsIn returns the global reservations and those of the given subnets.
@@ -350,11 +361,11 @@ func (m *Manager) Reservations(ctx context.Context) (*ReservationList, error) {
 	if err != nil {
 		return nil, err
 	}
-	hosts, err := m.allHosts(ctx, subnets)
+	hosts, warnings, err := m.hostsWithSource(ctx, subnets)
 	if err != nil {
 		return nil, err
 	}
-	list := &ReservationList{Reservations: []ReservationView{}, Warnings: []Warning{}}
+	list := &ReservationList{Reservations: []ReservationView{}, Warnings: append([]Warning{}, warnings...)}
 	leases, err := m.source(ctx).client.Leases(ctx)
 	if err != nil {
 		list.Warnings = append(list.Warnings, Warning{SeverityWarn, "Lease data unavailable: " + err.Error()})
@@ -368,7 +379,8 @@ func (m *Manager) Reservations(ctx context.Context) (*ReservationList, error) {
 		list.Warnings = append(list.Warnings, Warning{SeverityWarn, "IPv6 data unavailable: " + err.Error()})
 	}
 	now := m.now()
-	for _, h := range hosts {
+	for _, hs := range hosts {
+		h := hs.host
 		idType, id := h.Identifier()
 		v := ReservationView{
 			SubnetID:       h.SubnetID(),
@@ -382,6 +394,7 @@ func (m *Manager) Reservations(ctx context.Context) (*ReservationList, error) {
 			Classes:        h.Classes(),
 			Boot:           kea.BootOf(h),
 			Global:         h.SubnetID() == 0,
+			Source:         hs.source,
 		}
 		if idType == "hw-address" {
 			v.Vendor = oui.Lookup(id)

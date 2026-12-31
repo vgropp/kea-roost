@@ -306,6 +306,12 @@ type change struct {
 	precheck func(context.Context, []server) string
 	// temporary leaves out config-write: the change lasts until Kea restarts.
 	temporary bool
+	// inDatabase marks a change Kea keeps in its host database: the configuration
+	// is not touched, so there is nothing to back up and nothing to save, and the
+	// change is only made on the server that was asked.
+	inDatabase bool
+	// opTarget is the operation-target a reservation change used, for the audit log.
+	opTarget string
 }
 
 func (m *Manager) run(ctx context.Context, c change) *Result {
@@ -345,6 +351,9 @@ func (m *Manager) runOn(ctx context.Context, servers []server, c change) *Result
 	outcome := "applied, saved and verified"
 	if c.temporary {
 		outcome = "applied and verified, but not saved: it lasts until Kea restarts"
+	}
+	if c.inDatabase {
+		outcome = "applied in the host database and verified"
 	}
 	res.Message = "Change " + outcome + "."
 	if len(done) > 1 {
@@ -424,26 +433,28 @@ func (m *Manager) applyOn(ctx context.Context, s server, c change, res *Result) 
 		return err == nil
 	}
 
-	config, err := s.client.ConfigGet(ctx)
-	if err == nil {
-		if lossy := kea.LossyOptions(config); len(lossy) > 0 {
-			step("Check configuration", errors.New(strings.Join(lossy, ", ")))
-			return StatusFailed, fmt.Sprintf("Nothing was changed: config-write would erase the value of %s. Remove the option from the Kea configuration or define it differently first.", strings.Join(lossy, ", "))
+	if !c.inDatabase {
+		config, err := s.client.ConfigGet(ctx)
+		if err == nil {
+			if lossy := kea.LossyOptions(config); len(lossy) > 0 {
+				step("Check configuration", errors.New(strings.Join(lossy, ", ")))
+				return StatusFailed, fmt.Sprintf("Nothing was changed: config-write would erase the value of %s. Remove the option from the Kea configuration or define it differently first.", strings.Join(lossy, ", "))
+			}
+			var backup string
+			backup, err = m.store.SaveBackup(m.backupReason(c, s), config, m.now())
+			if res.Backup == "" {
+				res.Backup = backup
+			}
 		}
-		var backup string
-		backup, err = m.store.SaveBackup(m.backupReason(c, s), config, m.now())
-		if res.Backup == "" {
-			res.Backup = backup
+		if !step("Back up configuration", err) {
+			if _, ok := errors.AsType[*kea.UnreachableError](err); ok {
+				return StatusFailed, "Nothing was changed because " + s.name + " is unreachable."
+			}
+			return StatusFailed, "Nothing was changed because the backup failed."
 		}
-	}
-	if !step("Back up configuration", err) {
-		if _, ok := errors.AsType[*kea.UnreachableError](err); ok {
-			return StatusFailed, "Nothing was changed because " + s.name + " is unreachable."
-		}
-		return StatusFailed, "Nothing was changed because the backup failed."
 	}
 
-	err = c.mutate(ctx, s.client)
+	err := c.mutate(ctx, s.client)
 	if !step("Apply change in Kea", err) {
 		var unreachable *kea.UnreachableError
 		var halfDone *halfDoneError
@@ -456,13 +467,13 @@ func (m *Manager) applyOn(ctx context.Context, s server, c change, res *Result) 
 		return StatusFailed, "Kea rejected the change: " + err.Error()
 	}
 
-	if !c.temporary && !step("Persist (config-write)", s.client.ConfigWrite(ctx)) {
+	if !c.temporary && !c.inDatabase && !step("Persist (config-write)", s.client.ConfigWrite(ctx)) {
 		return StatusPartial, "The change is active but NOT saved and will be lost when Kea restarts. Trigger the save again."
 	}
 
 	if !step("Verify result", c.verify(ctx, s.client)) {
 		done := "saved"
-		if c.temporary {
+		if c.temporary || c.inDatabase {
 			done = "applied"
 		}
 		return StatusPartial, "The change was " + done + ", but verification failed. Please check the current state."
@@ -485,13 +496,14 @@ func (m *Manager) backupReason(c change, s server) string {
 
 func (m *Manager) finish(c change, res *Result) *Result {
 	err := m.store.Audit(AuditEntry{
-		Time:   m.now(),
-		User:   c.user,
-		Action: c.action,
-		Target: c.target,
-		Status: res.Status,
-		Backup: res.Backup,
-		Steps:  res.Steps,
+		Time:            m.now(),
+		User:            c.user,
+		Action:          c.action,
+		Target:          c.target,
+		Status:          res.Status,
+		Backup:          res.Backup,
+		Steps:           res.Steps,
+		OperationTarget: c.opTarget,
 	})
 	if err != nil {
 		slog.Error("audit log", "error", err)
@@ -529,8 +541,20 @@ func (m *Manager) precheck(ctx context.Context, in *ReservationInput, editing bo
 	if err != nil {
 		return nil, nil, err
 	}
-	hosts, err := m.allHosts(ctx, subnets)
-	if err != nil {
+	// With the database as target only its own entries are the ones to compare
+	// with: an address the configuration holds is a warning the operator may
+	// accept, not a reason to refuse the change.
+	var hosts, cross []kea.Host
+	if m.dbTarget() {
+		config, database, note, sourceErr := m.hostSources(ctx, subnets)
+		if sourceErr != nil {
+			return nil, nil, sourceErr
+		}
+		if note != "" {
+			warnings = append(warnings, note)
+		}
+		hosts, cross = database, config
+	} else if hosts, err = m.allHosts(ctx, subnets); err != nil {
 		return nil, nil, err
 	}
 	if replaced != nil {
@@ -545,6 +569,7 @@ func (m *Manager) precheck(ctx context.Context, in *ReservationInput, editing bo
 		warnings = append(warnings, "Lease check not possible: "+err.Error())
 	}
 	problems, found := checkReservation(in, subnets, hosts, leases, editing)
+	warnings = append(warnings, crossSourceWarnings(in, cross)...)
 	active, stale := m.addressInUse(ctx, in)
 	hints = stale
 	// A reservation that keeps its address must stay editable, even if another
@@ -626,7 +651,7 @@ func (m *Manager) CheckReservation(ctx context.Context, in ReservationInput, upd
 		}
 		in.Identifier = id
 		var existing kea.Host
-		if existing, err = m.kea.Reservation(ctx, in.SubnetID, in.IdentifierType, id); err != nil {
+		if existing, err = m.writableHost(ctx, m.kea, in.SubnetID, in.IdentifierType, id); err != nil {
 			return nil, nil, err
 		}
 		if existing == nil {
@@ -683,9 +708,20 @@ func changeNote(before, after string) string {
 	return before + " -> " + after
 }
 
+// verifyTarget is the source a verification reads back from: the host database of
+// the server that was written, so that an entry of the configuration with the same
+// identifier cannot hide a failed write. Without a second source Kea is asked the
+// ordinary way.
+func verifyTarget(k *kea.Client) string {
+	if k.ReservationTarget() == kea.TargetDatabase {
+		return kea.TargetDatabase
+	}
+	return ""
+}
+
 // verifyHost compares the reservation in Kea with what it should be.
 func verifyHost(ctx context.Context, k *kea.Client, in *ReservationInput) error {
-	h, err := k.Reservation(ctx, in.SubnetID, in.IdentifierType, in.Identifier)
+	h, err := k.ReservationSource(ctx, in.SubnetID, in.IdentifierType, in.Identifier, verifyTarget(k))
 	if err != nil {
 		return err
 	}
@@ -709,9 +745,11 @@ func (m *Manager) CreateReservation(ctx context.Context, user string, in Reserva
 	if err != nil {
 		return nil, err
 	}
-	return m.run(ctx, change{
+	return m.runOn(ctx, m.reservationServers(), change{
 		user:         user,
 		action:       "reservation-add",
+		inDatabase:   m.dbTarget(),
+		opTarget:     m.ReservationTarget(),
 		target:       withNote(target(in.SubnetID, in.IdentifierType, in.Identifier), hostNote(in.Hostname, in.IPAddress)),
 		backupReason: "reservation-add",
 		precheck:     m.sameSubnet(in.SubnetID, false),
@@ -738,7 +776,7 @@ func (m *Manager) UpdateReservation(ctx context.Context, user string, in Reserva
 		return nil, &ValidationError{Problems: []string{err.Error()}}
 	}
 	in.Identifier = id
-	existing, err := m.kea.Reservation(ctx, in.SubnetID, in.IdentifierType, in.Identifier)
+	existing, err := m.writableHost(ctx, m.kea, in.SubnetID, in.IdentifierType, in.Identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -762,9 +800,11 @@ func (m *Manager) UpdateReservation(ctx context.Context, user string, in Reserva
 	if err != nil {
 		return nil, err
 	}
-	return m.run(ctx, change{
+	return m.runOn(ctx, m.reservationServers(), change{
 		user:         user,
 		action:       "reservation-update",
+		inDatabase:   m.dbTarget(),
+		opTarget:     m.ReservationTarget(),
 		target:       withNote(target(in.SubnetID, in.IdentifierType, in.Identifier), changeNote(hostNote(existing.Hostname(), existing.IP()), hostNote(in.Hostname, in.IPAddress))),
 		backupReason: "reservation-update",
 		precheck:     m.sameSubnet(in.SubnetID, false),
@@ -787,9 +827,11 @@ func (m *Manager) replaceReservation(ctx context.Context, user string, in Reserv
 	if err != nil {
 		return nil, err
 	}
-	return m.run(ctx, change{
+	return m.runOn(ctx, m.reservationServers(), change{
 		user:         user,
 		action:       "reservation-replace",
+		inDatabase:   m.dbTarget(),
+		opTarget:     m.ReservationTarget(),
 		target:       withNote(fmt.Sprintf("%s -> %s %s", target(in.SubnetID, oldType, oldID), newType, newID), changeNote(hostNote(existing.Hostname(), existing.IP()), hostNote(in.Hostname, in.IPAddress))),
 		backupReason: "reservation-replace",
 		precheck:     m.sameSubnet(in.SubnetID, false),
@@ -811,7 +853,7 @@ func (m *Manager) replaceReservation(ctx context.Context, user string, in Reserv
 			return nil
 		},
 		verify: func(ctx context.Context, k *kea.Client) error {
-			h, err := k.Reservation(ctx, in.SubnetID, oldType, oldID)
+			h, err := k.ReservationSource(ctx, in.SubnetID, oldType, oldID, verifyTarget(k))
 			if err != nil {
 				return err
 			}
@@ -834,16 +876,18 @@ func (m *Manager) DeleteReservation(ctx context.Context, user string, subnetID i
 	if err != nil {
 		return nil, &ValidationError{Problems: []string{err.Error()}}
 	}
-	existing, err := m.kea.Reservation(ctx, subnetID, identifierType, id)
+	existing, err := m.writableHost(ctx, m.kea, subnetID, identifierType, id)
 	if err != nil {
 		return nil, err
 	}
 	if existing == nil {
 		return nil, ErrNotFound
 	}
-	return m.run(ctx, change{
+	return m.runOn(ctx, m.reservationServers(), change{
 		user:         user,
 		action:       "reservation-del",
+		inDatabase:   m.dbTarget(),
+		opTarget:     m.ReservationTarget(),
 		target:       withNote(target(subnetID, identifierType, id), hostNote(existing.Hostname(), existing.IP())),
 		backupReason: "reservation-del",
 		precheck:     m.sameSubnet(subnetID, false),
@@ -851,7 +895,7 @@ func (m *Manager) DeleteReservation(ctx context.Context, user string, subnetID i
 			return k.DeleteReservation(ctx, subnetID, identifierType, id)
 		},
 		verify: func(ctx context.Context, k *kea.Client) error {
-			h, err := k.Reservation(ctx, subnetID, identifierType, id)
+			h, err := k.ReservationSource(ctx, subnetID, identifierType, id, verifyTarget(k))
 			if err != nil {
 				return err
 			}

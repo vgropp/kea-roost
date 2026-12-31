@@ -82,6 +82,18 @@ type Response struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
+// NoHostsBackendError means Kea was asked to change a reservation in its
+// hosts-database but has none. The answer of Kea stays in Err for the log.
+type NoHostsBackendError struct {
+	Err error
+}
+
+func (e *NoHostsBackendError) Error() string {
+	return "Kea has no hosts database configured"
+}
+
+func (e *NoHostsBackendError) Unwrap() error { return e.Err }
+
 // Options configures a Client.
 type Options struct {
 	URL        string
@@ -90,15 +102,20 @@ type Options struct {
 	CAFile     string
 	ClientCert string
 	ClientKey  string
+	// ReservationTarget is the operation-target of the reservation commands:
+	// TargetMemory, the running configuration, or TargetDatabase, the
+	// hosts-database of Kea. Empty means TargetMemory.
+	ReservationTarget string
 }
 
 // Client talks to one Kea instance.
 type Client struct {
-	url         string
-	user        string
-	password    string
-	http        *http.Client
-	lastContact atomic.Int64
+	url               string
+	user              string
+	password          string
+	http              *http.Client
+	lastContact       atomic.Int64
+	reservationTarget string
 }
 
 // NewClient builds a Client; it does not contact the server.
@@ -123,14 +140,25 @@ func NewClient(o Options) (*Client, error) {
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
 	return &Client{
-		url:      strings.TrimRight(o.URL, "/") + "/",
-		user:     o.User,
-		password: o.Password,
+		url:               strings.TrimRight(o.URL, "/") + "/",
+		user:              o.User,
+		password:          o.Password,
+		reservationTarget: or(o.ReservationTarget, TargetMemory),
 		http: &http.Client{
 			Timeout:   requestTimeout,
 			Transport: &http.Transport{TLSClientConfig: tlsConfig, MaxIdleConns: 2, IdleConnTimeout: 30 * time.Second},
 		},
 	}, nil
+}
+
+// ReservationTarget returns the source the reservation commands write to.
+func (c *Client) ReservationTarget() string { return c.reservationTarget }
+
+func or(value, fallback string) string {
+	if value != "" {
+		return value
+	}
+	return fallback
 }
 
 // URL returns the configured control socket URL.

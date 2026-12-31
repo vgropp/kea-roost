@@ -205,3 +205,25 @@ func TestAPDashboardToken(t *testing.T) {
 		t.Error("a missing token file was accepted")
 	}
 }
+
+// Reservations live either in the configuration of Kea or in its host database;
+// anything else would silently change where a write lands.
+func TestReservationTarget(t *testing.T) {
+	for in, want := range map[string]string{
+		"":           "memory",
+		"memory":     "memory",
+		"database":   "database",
+		"DATABASE":   "database",
+		" database ": "database",
+	} {
+		c, err := Load(env(map[string]string{"KEA_URL": "http://kea", "KEA_RESERVATION_TARGET": in}))
+		if err != nil || c.ReservationTarget != want {
+			t.Errorf("%q: got %q, %v", in, c.ReservationTarget, err)
+		}
+	}
+	for _, bad := range []string{"sql", "all", "alternate", "postgres"} {
+		if _, err := Load(env(map[string]string{"KEA_URL": "http://kea", "KEA_RESERVATION_TARGET": bad})); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}

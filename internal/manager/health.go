@@ -343,6 +343,9 @@ func (m *Manager) Health(ctx context.Context) *HealthReport {
 	for _, s := range m.serversOf(true) {
 		r.Checks = append(r.Checks, m.dhcp6Checks(ctx, s)...)
 	}
+	if m.dbTarget() {
+		r.Checks = append(r.Checks, m.hostBackendCheck(ctx)...)
+	}
 	if len(versions) > 1 {
 		lines := map[string]bool{}
 		for _, v := range versions {

@@ -89,12 +89,13 @@ func run() error {
 		return err
 	}
 	options := kea.Options{
-		URL:        cfg.KeaURL,
-		User:       cfg.KeaUser,
-		Password:   cfg.KeaPassword,
-		CAFile:     cfg.KeaCAFile,
-		ClientCert: cfg.KeaClientCert,
-		ClientKey:  cfg.KeaClientKey,
+		URL:               cfg.KeaURL,
+		User:              cfg.KeaUser,
+		Password:          cfg.KeaPassword,
+		CAFile:            cfg.KeaCAFile,
+		ClientCert:        cfg.KeaClientCert,
+		ClientKey:         cfg.KeaClientKey,
+		ReservationTarget: cfg.ReservationTarget,
 	}
 	client, err := kea.NewClient(options)
 	if err != nil {
@@ -191,7 +192,7 @@ func run() error {
 		}
 	}()
 
-	slog.Info("listening", "version", version, "address", cfg.Listen, "kea", cfg.KeaURL)
+	slog.Info("listening", "version", version, "address", cfg.Listen, "kea", cfg.KeaURL, "reservation-target", cfg.ReservationTarget)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

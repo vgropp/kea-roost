@@ -4,15 +4,58 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// Reservation writes must name the target: the default is the hosts database,
-// but the reservations of this setup live in the JSON configuration.
-const targetMemory = "memory"
+// Where the reservation commands look for a host. Kea keeps reservations in the
+// running configuration and, when a hosts-database is configured, in that
+// database; a write must name the one it means.
+const (
+	// TargetMemory is the reservations of the JSON configuration.
+	TargetMemory = "memory"
+	// TargetDatabase is the hosts-database of Kea.
+	TargetDatabase = "database"
+)
+
+// hostCall sends a command that reads or writes a host. The operation-target is
+// only named when it is known: reads without one answer with what Kea merges
+// from both sources. A Kea without host backend is reported with a message an
+// operator can act on instead of the answer of Kea.
+func (c *Client) hostCall(ctx context.Context, command string, args map[string]any, target string, allowed ...int) (*Response, error) {
+	if target != "" {
+		if args == nil {
+			args = map[string]any{}
+		}
+		args["operation-target"] = target
+	}
+	r, err := c.call(ctx, command, args, allowed...)
+	if err != nil && target == TargetDatabase && isNoHostsBackend(err) {
+		return nil, &NoHostsBackendError{Err: err}
+	}
+	return r, err
+}
+
+// isNoHostsBackend tells the answer of a Kea without host backend from other
+// failures. Kea has no result code of its own for this and words it differently
+// from release to release - Kea 3.0 says "Host database not available, cannot add
+// host." - so the text is searched for what all of them say.
+func isNoHostsBackend(err error) bool {
+	var ce *CommandError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	text := strings.ToLower(ce.Text)
+	for _, marker := range []string{"hosts-database", "hosts database", "host database", "host backend"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return strings.Contains(text, "backend") && strings.Contains(text, "not configured")
+}
 
 // HAServerLocal is the "local" part of the high-availability status.
 type HAServerLocal struct {
@@ -150,8 +193,16 @@ func (c *Client) DeleteLease(ctx context.Context, ip string) (bool, error) {
 }
 
 // Reservations returns the reservations of a subnet; subnet 0 holds the global ones.
+// Kea merges both sources here, so this answer does not tell where an entry comes
+// from; ReservationsSource does.
 func (c *Client) Reservations(ctx context.Context, subnetID int64) ([]Host, error) {
-	r, err := c.call(ctx, "reservation-get-all", map[string]any{"subnet-id": subnetID}, ResultEmpty)
+	return c.ReservationsSource(ctx, subnetID, "")
+}
+
+// ReservationsSource returns the reservations of one source: TargetMemory, the
+// running configuration, or TargetDatabase, the hosts-database of Kea.
+func (c *Client) ReservationsSource(ctx context.Context, subnetID int64, target string) ([]Host, error) {
+	r, err := c.hostCall(ctx, "reservation-get-all", map[string]any{"subnet-id": subnetID}, target, ResultEmpty)
 	if err != nil {
 		return nil, err
 	}
@@ -170,11 +221,17 @@ func (c *Client) Reservations(ctx context.Context, subnetID int64) ([]Host, erro
 // Reservation fetches one reservation. Kea answers an unknown host with result 0
 // and no arguments, so a missing host is recognized by its empty body.
 func (c *Client) Reservation(ctx context.Context, subnetID int64, identifierType, identifier string) (Host, error) {
-	r, err := c.call(ctx, "reservation-get", map[string]any{
+	return c.ReservationSource(ctx, subnetID, identifierType, identifier, "")
+}
+
+// ReservationSource fetches one reservation from one source, see
+// ReservationsSource.
+func (c *Client) ReservationSource(ctx context.Context, subnetID int64, identifierType, identifier, target string) (Host, error) {
+	r, err := c.hostCall(ctx, "reservation-get", map[string]any{
 		"subnet-id":       subnetID,
 		"identifier-type": identifierType,
 		"identifier":      identifier,
-	}, ResultEmpty)
+	}, target, ResultEmpty)
 	if err != nil {
 		return nil, err
 	}
@@ -189,26 +246,25 @@ func (c *Client) Reservation(ctx context.Context, subnetID int64, identifierType
 	return h, nil
 }
 
-// AddReservation creates a reservation in the running configuration.
+// AddReservation creates a reservation in the source the client writes to.
 func (c *Client) AddReservation(ctx context.Context, h Host) error {
-	_, err := c.call(ctx, "reservation-add", map[string]any{"reservation": h, "operation-target": targetMemory})
+	_, err := c.hostCall(ctx, "reservation-add", map[string]any{"reservation": h}, c.reservationTarget)
 	return err
 }
 
-// UpdateReservation replaces a whole reservation in the running configuration.
+// UpdateReservation replaces a whole reservation in the source the client writes to.
 func (c *Client) UpdateReservation(ctx context.Context, h Host) error {
-	_, err := c.call(ctx, "reservation-update", map[string]any{"reservation": h, "operation-target": targetMemory})
+	_, err := c.hostCall(ctx, "reservation-update", map[string]any{"reservation": h}, c.reservationTarget)
 	return err
 }
 
-// DeleteReservation removes a reservation from the running configuration.
+// DeleteReservation removes a reservation from the source the client writes to.
 func (c *Client) DeleteReservation(ctx context.Context, subnetID int64, identifierType, identifier string) error {
-	_, err := c.call(ctx, "reservation-del", map[string]any{
-		"subnet-id":        subnetID,
-		"identifier-type":  identifierType,
-		"identifier":       identifier,
-		"operation-target": targetMemory,
-	})
+	_, err := c.hostCall(ctx, "reservation-del", map[string]any{
+		"subnet-id":       subnetID,
+		"identifier-type": identifierType,
+		"identifier":      identifier,
+	}, c.reservationTarget)
 	return err
 }
 

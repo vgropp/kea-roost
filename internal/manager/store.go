@@ -111,6 +111,9 @@ type AuditEntry struct {
 	Status Status    `json:"status"`
 	Backup string    `json:"backup,omitempty"`
 	Steps  []Step    `json:"steps,omitempty"`
+	// OperationTarget records where a reservation change was made: "memory" or
+	// "database", the operation-target Kea was told to use.
+	OperationTarget string `json:"operationTarget,omitempty"`
 }
 
 func (s *Store) auditPath() string { return filepath.Join(s.dir, "audit.log") }

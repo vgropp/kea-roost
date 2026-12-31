@@ -584,6 +584,24 @@ function reservationPath(r) {
   return ['reservations', r.subnetId, r.identifierType, r.identifier].map(encodeURIComponent).join('/');
 }
 
+// sourceTag marks where a reservation comes from, once Kea Roost knows both
+// sources. An entry of the configuration file works in Kea but is not changed
+// here, so the tag says why.
+function sourceTag(source) {
+  if (source === 'config') {
+    return [' ', h('span', { class: 'tag', title: 'Reservation of the Kea configuration file: Kea lets it win over the host database, and Kea Roost never writes that file here' }, 'config')];
+  }
+  if (source === 'database') {
+    return [' ', h('span', { class: 'tag', title: 'Reservation in the host database of Kea' }, 'database')];
+  }
+  return null;
+}
+
+// readOnlyRow says that a reservation is shown but cannot be changed here.
+function readOnlyRow(row) {
+  return row.source === 'config';
+}
+
 function field(label, control) {
   return h('div', { class: 'field' }, h('label', {}, label, control));
 }
@@ -710,6 +728,10 @@ async function reservationDialog(subnets, existing, reload, defaultGlobal, prefi
 pages.reservations = params => {
   if (showV6(params)) return reservations6Page(params);
   const notice = h('div');
+  // With KEA_RESERVATION_TARGET=database the configuration file stays as it is.
+  const databaseNote = meta.reservationTarget === 'database'
+    ? h('div', { class: 'note info' }, 'Reservations are read from and written to the host database of Kea. Those of the configuration file are listed as config and stay as they are: Kea lets them win over the database.')
+    : null;
   let subnets = [];
   let allGlobal = false;
   // usable once the subnets are known, or the dialog would offer none
@@ -735,7 +757,7 @@ pages.reservations = params => {
         key: 'lease', label: 'Lease', sort: r => r.lease?.remaining ?? -1,
         render: r => r.lease ? h('a', { href: searchLink('leases', r.lease.ipAddress), title: r.lease.hwAddress }, state(leaseStateKind[r.lease.state] || 'warn', `${r.lease.state} ${fmtDuration(r.lease.remaining)}`)) : '–',
       },
-      { key: 'subnet', label: 'Subnet', class: 'mono', render: r => [r.subnet === 'global' ? null : r.subnet, r.global ? ' ' : null, r.global ? h('span', { class: 'tag', title: 'Global reservation (subnet ID 0)' }, 'global') : null] },
+      { key: 'subnet', label: 'Subnet', class: 'mono', render: r => [r.subnet === 'global' ? null : r.subnet, r.global ? ' ' : null, r.global ? h('span', { class: 'tag', title: 'Global reservation (subnet ID 0)' }, 'global') : null, sourceTag(r.source)] },
       {
         key: 'options', label: 'Options', class: 'mono', sort: r => settingTexts(r).length,
         search: r => [...r.options.map(o => o.name + ' ' + o.data), ...bootTexts(r.boot), bootTag(r.boot)?.textContent].join(' '),
@@ -747,8 +769,8 @@ pages.reservations = params => {
       { key: 'comment', label: 'Comment', search: r => r.comment },
     ],
     actions: meta.writable ? [
-      r => h('button', { class: 'small', onclick: () => reservationDialog(subnets, r, load) }, 'Edit'),
-      r => h('button', {
+      r => readOnlyRow(r) ? null : h('button', { class: 'small', onclick: () => reservationDialog(subnets, r, load) }, 'Edit'),
+      r => readOnlyRow(r) ? null : h('button', {
         class: 'small danger',
         onclick: () => confirmDialog('Delete reservation', `Really delete reservation ${r.ipAddress || ''} (${r.hostname || r.identifier})?`, 'Delete',
           async () => showResult(await api('DELETE', reservationPath(r)), load)),
@@ -762,7 +784,7 @@ pages.reservations = params => {
       create.disabled = false;
       table.setRows(list.reservations);
       allGlobal = list.reservations.length > 0 && list.reservations.every(r => r.global);
-      notice.replaceChildren(...[notes(list.warnings)].filter(Boolean));
+      notice.replaceChildren(...[notes(list.warnings), databaseNote].filter(Boolean));
     } catch (err) {
       notice.replaceChildren(errorNote(err));
     }
@@ -1093,6 +1115,10 @@ function reservation6Dialog(subnets, existing, reload, prefill = {}) {
 
 function reservations6Page(params) {
   const notice = h('div');
+  // With KEA_RESERVATION_TARGET=database the configuration file stays as it is.
+  const databaseNote = meta.reservationTarget === 'database'
+    ? h('div', { class: 'note info' }, 'IPv6 reservations are read from and written to the host database of kea-dhcp6. Those of the configuration file are listed as config and stay as they are.')
+    : null;
   const table = dataTable({
     params,
     search: 'Search address, MAC, DUID, vendor or hostname',
@@ -1117,11 +1143,11 @@ function reservations6Page(params) {
         key: 'leased', label: 'Lease', sort: r => r.leased.length,
         render: r => r.leased.length ? h('a', { href: `#/leases?v=6&q=${encodeURIComponent(r.identifier)}` }, state('ok', r.leased.join(', '))) : '–',
       },
-      { key: 'subnet', label: 'Subnet', class: 'mono', render: r => r.subnet || (r.subnetId ? String(r.subnetId) : 'global') },
+      { key: 'subnet', label: 'Subnet', class: 'mono', render: r => [r.subnet || (r.subnetId ? String(r.subnetId) : 'global'), sourceTag(r.source)] },
     ],
     actions: meta.writable ? [
-      r => h('button', { class: 'small', onclick: () => reservation6Dialog(subnets, r, load) }, 'Edit'),
-      r => h('button', {
+      r => readOnlyRow(r) ? null : h('button', { class: 'small', onclick: () => reservation6Dialog(subnets, r, load) }, 'Edit'),
+      r => readOnlyRow(r) ? null : h('button', {
         class: 'small danger',
         onclick: () => confirmDialog('Delete reservation', `Really delete the reservation of ${r.hostname || r.identifier}?`, 'Delete', async () =>
           showResult(await api('DELETE', `dhcp6/reservations/${r.subnetId}/${encodeURIComponent(r.identifierType)}/${encodeURIComponent(r.identifier)}`), load)),
@@ -1136,7 +1162,7 @@ function reservations6Page(params) {
       subnets = net.subnets;
       create6.disabled = false;
       table.setRows(list.reservations);
-      notice.replaceChildren(...[notes(list.warnings)].filter(Boolean));
+      notice.replaceChildren(...[notes(list.warnings), databaseNote].filter(Boolean));
     } catch (err) {
       notice.replaceChildren(errorNote(err));
     }
@@ -1716,7 +1742,7 @@ pages.audit = () => {
       { key: 'time', label: 'Time', class: 'mono', render: r => fmtTime(r.time) },
       { key: 'user', label: 'User', class: 'mono', search: r => r.user },
       { key: 'action', label: 'Action', class: 'mono', search: r => r.action },
-      { key: 'target', label: 'Target', class: 'mono', search: r => r.target },
+      { key: 'target', label: 'Target', class: 'mono', search: r => r.target, render: r => [r.target, r.operationTarget ? [' ', h('span', { class: 'tag', title: `operation-target Kea was told to use: ${r.operationTarget}` }, r.operationTarget)] : null] },
       {
         key: 'status', label: 'Result',
         render: r => state({ ok: 'ok', failed: 'crit', partial: 'warn' }[r.status] || 'neutral',
